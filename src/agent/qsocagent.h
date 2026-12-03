@@ -94,12 +94,21 @@ public:
         BeforeRequest,
         BeforeTool,
         Completed,
+        RetryDeferred,
         Error,
         Aborted,
     };
 
     using PersistenceBarrier
         = std::function<bool(PersistencePoint point, const QString &toolCallId)>;
+    struct StreamRecovery
+    {
+        qint64 notBeforeMs = 0;
+        int    compactions = 0;
+        bool   corrected   = false;
+    };
+    StreamRecovery streamRecovery() const;
+    void           restoreStreamRecovery(StreamRecovery recovery);
     using RequestBoundaryHandler = std::function<void()>;
 
     /**
@@ -850,7 +859,7 @@ private:
 
     enum class StopMode : std::uint8_t { None, Soft, Hard };
 
-    enum class RunOutcome : std::uint8_t { Complete, Error, Aborted };
+    enum class RunOutcome : std::uint8_t { Complete, RetryDeferred, Error, Aborted };
 
     enum class RunPhase : std::uint8_t { Active, Finishing, Terminal };
 
@@ -869,7 +878,10 @@ private:
         quint64                             epoch             = 0;
         quint64                             requestGeneration = 0;
         QSocRequestSnapshot                 requestSnapshot;
-        RunMode                             mode = RunMode::Synchronous;
+        StreamRecovery                      recovery;
+        int                                 transportRetries = 0;
+        bool                                responseTextSeen = false;
+        RunMode                             mode             = RunMode::Synchronous;
         std::atomic<StopMode>               stop{StopMode::None};
         std::stop_source                    stopSource;
         QPointer<QLLMService>               llm;
@@ -938,8 +950,9 @@ private:
     quint64         bindingRevision_ = 1;
     json            messages;
 
-    ActiveRunPtr activeRun_;
-    quint64      nextRunEpoch_ = 0;
+    ActiveRunPtr   activeRun_;
+    StreamRecovery restoredStreamRecovery_;
+    quint64        nextRunEpoch_ = 0;
 
     /* Post-compaction context restore. contextRestoreProvider_ is a lazy
      * builder installed by the CLI and invoked during compaction;
@@ -1010,10 +1023,7 @@ private:
     std::atomic<qint64> totalOutputTokens{0};
 
     /* Retry tracking */
-    int     currentRetryCount         = 0;
-    int     contextOverflowRetryCount = 0;
-    int     emptyResponseRetryCount   = 0;
-    quint64 retryEpoch_               = 0;
+    quint64 retryEpoch_ = 0;
 
     /**
      * @brief Fire user_prompt_submit and react to its outcome.
@@ -1296,7 +1306,10 @@ private:
      * @brief Handle streaming error from LLM
      * @param error Error message
      */
-    void handleStreamError(const QString &error);
+    void handleStreamError(const QString &error, QLLMStreamError details);
+    void scheduleStreamRetry(
+        const ActiveRunPtr &run, const QString &error, int delayMs, int attempt, int maxAttempts);
+    void retryStreamWithCorrection(const ActiveRunPtr &run, const QString &error);
 
     /**
      * @brief Handle reasoning chunk from LLM

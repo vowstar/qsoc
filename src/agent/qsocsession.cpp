@@ -145,6 +145,8 @@ QString runEventName(QSocSession::RunEvent event)
         return QStringLiteral("tool_started");
     case QSocSession::RunEvent::Completed:
         return QStringLiteral("completed");
+    case QSocSession::RunEvent::RetryDeferred:
+        return QStringLiteral("retry_deferred");
     case QSocSession::RunEvent::Error:
         return QStringLiteral("error");
     case QSocSession::RunEvent::Aborted:
@@ -172,6 +174,9 @@ std::optional<QSocSession::RunEvent> parseRunEvent(const nlohmann::json &value)
     }
     if (raw == QStringLiteral("completed")) {
         return QSocSession::RunEvent::Completed;
+    }
+    if (raw == QStringLiteral("retry_deferred")) {
+        return QSocSession::RunEvent::RetryDeferred;
     }
     if (raw == QStringLiteral("error")) {
         return QSocSession::RunEvent::Error;
@@ -439,6 +444,7 @@ bool QSocSession::appendRun(const RunRecord &record)
         || (record.event == RunEvent::Started && !record.contextPresent)
         || (record.event == RunEvent::Started && record.messageCount < 0)
         || (record.event == RunEvent::Started && record.historyDigest.trimmed().isEmpty())
+        || (record.event == RunEvent::RetryDeferred && record.historyDigest.trimmed().isEmpty())
         || (record.contextPresent && !validRunContext(record))
         || (record.event == RunEvent::ToolStarted && record.toolCallId.trimmed().isEmpty())) {
         return false;
@@ -462,6 +468,15 @@ bool QSocSession::appendRun(const RunRecord &record)
         line["message_count"]     = record.messageCount;
         line["history_digest"]    = record.historyDigest.toStdString();
         line["input_replay_safe"] = record.inputReplaySafe;
+    }
+    if (record.event == RunEvent::RetryDeferred) {
+        line["history_digest"] = record.historyDigest.toStdString();
+    }
+    if (record.retryNotBeforeMs > 0 || record.recoveryCompactions > 0 || record.recoveryCorrected) {
+        line["recovery"]
+            = {{"not_before_ms", record.retryNotBeforeMs},
+               {"compactions", record.recoveryCompactions},
+               {"corrected", record.recoveryCorrected}};
     }
     if (record.contextPresent) {
         line["context"] = {
@@ -877,7 +892,37 @@ std::optional<QSocSession::RunRecord> QSocSession::latestRun(const QString &file
         }
         current->event = *event;
         current->toolCallId.clear();
-        if (*event == RunEvent::Checkpoint) {
+        current->retryNotBeforeMs    = 0;
+        current->recoveryCompactions = 0;
+        current->recoveryCorrected   = false;
+        if (const auto recovery = line.find("recovery"); recovery != line.end()) {
+            if (!recovery->is_object() || !recovery->contains("not_before_ms")
+                || !recovery->at("not_before_ms").is_number_integer()
+                || !recovery->contains("compactions")
+                || !recovery->at("compactions").is_number_integer()
+                || !recovery->contains("corrected") || !recovery->at("corrected").is_boolean()) {
+                current = invalid;
+                continue;
+            }
+            const qint64 notBefore   = recovery->at("not_before_ms").get<qint64>();
+            const qint64 compactions = recovery->at("compactions").get<qint64>();
+            if (notBefore < 0 || compactions < 0 || compactions > std::numeric_limits<int>::max()) {
+                current = invalid;
+                continue;
+            }
+            current->retryNotBeforeMs    = notBefore;
+            current->recoveryCompactions = static_cast<int>(compactions);
+            current->recoveryCorrected   = recovery->at("corrected").get<bool>();
+        }
+        if (*event == RunEvent::RetryDeferred) {
+            if (!line.contains("history_digest") || !line["history_digest"].is_string()) {
+                current = invalid;
+                continue;
+            }
+            current->historyDigest = QString::fromStdString(
+                line["history_digest"].get<std::string>());
+        }
+        if (*event == RunEvent::Checkpoint || *event == RunEvent::RetryDeferred) {
             current->startedToolCallIds.clear();
         }
         if (*event == RunEvent::ToolStarted) {

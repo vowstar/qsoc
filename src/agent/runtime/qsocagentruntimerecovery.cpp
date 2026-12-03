@@ -4,7 +4,10 @@
 #include "agent/qsocgoal.h"
 #include "agent/qsocgoalprompt.h"
 #include "agent/runtime/qsocagentruntime_p.h"
+#include <QDateTime>
+#include <QScopeGuard>
 #include <QScopedValueRollback>
+#include <QTimeZone>
 
 namespace {
 QString activeGoalId(QSocGoalCatalog *catalog)
@@ -30,6 +33,14 @@ void QSocAgentRuntime::prepareRecovery()
         run, d->persistedMessages, context, activeGoalId(d->goalCatalog));
     QSocSessionRecovery::guardHookReplay(plan, d->agent->getConfig().hooks);
     if (plan.action != QSocSessionRecovery::Action::Wait) {
+        if (run->event == QSocSession::RunEvent::RetryDeferred
+            && run->retryNotBeforeMs > QDateTime::currentMSecsSinceEpoch()) {
+            const auto due = QDateTime::fromMSecsSinceEpoch(run->retryNotBeforeMs, QTimeZone::UTC);
+            emitOutput(QStringLiteral("Retry is deferred until %1. Resume the session then.\n")
+                           .arg(due.toString(Qt::ISODate)));
+            d->recoveryRequiresInput = true;
+            return;
+        }
         d->recoveryRun = run;
         return;
     }
@@ -73,9 +84,16 @@ QSocAgentTurnResult QSocAgentRuntime::recoverPendingTurn()
         return result;
     }
     d->agent->setMessages(plan.messages);
-    d->historyInputBlocked = false;
-    d->activeRunId         = run->runId;
-    QString input          = plan.input;
+    const QPointer<QSocAgent> agent = d->agent;
+    agent->restoreStreamRecovery(
+        {run->retryNotBeforeMs, run->recoveryCompactions, run->recoveryCorrected});
+    const auto clearRecovery = qScopeGuard([agent] {
+        if (agent)
+            agent->restoreStreamRecovery({});
+    });
+    d->historyInputBlocked   = false;
+    d->activeRunId           = run->runId;
+    QString input            = plan.input;
     if (plan.action == QSocSessionRecovery::Action::ContinueGoal) {
         const auto goal = d->goalCatalog->current();
         input           = QSocGoalPrompt::continuation(*goal);

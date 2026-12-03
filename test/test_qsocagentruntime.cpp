@@ -68,8 +68,10 @@ public:
                             "HTTP/1.1 " + QByteArray::number(status_)
                             + " Bad Request\r\nContent-Type: application/json\r\n"
                               "Content-Length: "
-                            + QByteArray::number(error.size()) + "\r\nConnection: close\r\n\r\n"
-                            + error);
+                            + QByteArray::number(error.size()) + "\r\nConnection: close\r\n"
+                            + (retryAfter_.isEmpty() ? QByteArray()
+                                                     : "Retry-After: " + retryAfter_ + "\r\n")
+                            + "\r\n" + error);
                         socket->flush();
                         socket->disconnectFromHost();
                         return;
@@ -116,7 +118,11 @@ public:
 
     quint16 port() const { return server_.serverPort(); }
     int     requestCount() const { return requests_; }
-    void    setStatus(int status) { status_ = status; }
+    void    setStatus(int status, const QByteArray &retryAfter = {})
+    {
+        status_     = status;
+        retryAfter_ = retryAfter;
+    }
 
 private:
     static qint64 headerInt(const QByteArray &head, const QByteArray &name)
@@ -133,6 +139,7 @@ private:
     QHash<QTcpSocket *, QByteArray> buffers_;
     int                             requests_ = 0;
     int                             status_   = 200;
+    QByteArray                      retryAfter_;
 };
 
 } // namespace
@@ -521,6 +528,68 @@ private slots:
         QVERIFY(resumed.openSession());
         QCOMPARE(resumed.agent()->agentIdentity(), savedId);
         QCOMPARE(resumed.turnCounter(), 2);
+    }
+
+    void temporaryFailureCanResumeTheSameSavedRequest_data()
+    {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QByteArray>("retryAfter");
+        QTest::newRow("network-budget") << 500 << QByteArray();
+        QTest::newRow("provider-delay") << 429 << QByteArrayLiteral("300");
+    }
+
+    void temporaryFailureCanResumeTheSameSavedRequest()
+    {
+        QFETCH(int, status);
+        QFETCH(QByteArray, retryAfter);
+        EchoServer server;
+        server.setStatus(status, retryAfter);
+        QVERIFY(server.listen());
+        writeMockConfig(server.port());
+
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        QSocAgentRuntimeOptions options;
+        options.projectDirectory = project.path();
+        QString runId;
+        {
+            QSocAgentRuntime runtime(options);
+            QVERIFY(runtime.openSession());
+            const auto result = runtime.runTurn(QStringLiteral("Check the clock"));
+            QVERIFY(result.error);
+            QVERIFY(result.errorText.contains("--resume"));
+            const auto deferred = QSocSession::latestRun(runtime.sessionPath());
+            QVERIFY(deferred.has_value());
+            QCOMPARE(deferred->event, QSocSession::RunEvent::RetryDeferred);
+            QCOMPARE(
+                deferred->retryNotBeforeMs > QDateTime::currentMSecsSinceEpoch(),
+                !retryAfter.isEmpty());
+            runId = deferred->runId;
+            QVERIFY(QSocSession::hasRecoveryClaim(runId));
+            options.resumeSessionId = runtime.sessionId();
+            QSocAgentRuntime competing(options);
+            QVERIFY(!competing.openSession());
+        }
+        const int firstRequests = server.requestCount();
+        server.setStatus(200);
+        QSocAgentRuntime resumed(options);
+        QVERIFY(resumed.openSession());
+        if (!retryAfter.isEmpty()) {
+            QCOMPARE(firstRequests, 1);
+            QVERIFY(!resumed.hasPendingRecovery());
+            QCOMPARE(server.requestCount(), firstRequests);
+            return;
+        }
+        QVERIFY(resumed.hasPendingRecovery());
+        const auto result = resumed.recoverPendingTurn();
+        QVERIFY2(!result.error, qPrintable(result.errorText));
+        QCOMPARE(result.finalText, QStringLiteral("MOCKDONE"));
+        QCOMPARE(server.requestCount(), firstRequests + 1);
+        const auto completed = QSocSession::latestRun(resumed.sessionPath());
+        QVERIFY(completed.has_value());
+        QCOMPARE(completed->event, QSocSession::RunEvent::Completed);
+        QCOMPARE(completed->runId, runId);
+        QVERIFY(!QSocSession::hasRecoveryClaim(runId));
     }
 
     void shellEscapeRunsAndReports()

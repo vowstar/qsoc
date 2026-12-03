@@ -249,6 +249,10 @@ QSocSessionRecovery::Plan QSocSessionRecovery::makePlan(
     if (run->goalId != activeGoalId) {
         return waitPlan(messages, QStringLiteral("The active goal no longer matches this run."));
     }
+    if (run->event == QSocSession::RunEvent::RetryDeferred
+        && run->historyDigest != QSocSession::historyDigest(messages)) {
+        return waitPlan(messages, QStringLiteral("The deferred request history changed."));
+    }
 
     ToolScan scan = scanTools(messages);
     if (!scan.valid) {

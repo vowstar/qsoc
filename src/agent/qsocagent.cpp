@@ -257,6 +257,8 @@ bool turnCapReached(int turns, int cap)
     return cap > 0 && turns >= cap;
 }
 
+constexpr int maxStreamRetryDelayMs = 30000;
+
 QString maxTurnsMessage(int cap)
 {
     return QStringLiteral("Reached max turns (%1)").arg(cap);
@@ -337,6 +339,8 @@ QSocAgent::ActiveRunPtr QSocAgent::beginRun(RunMode mode)
     auto run   = std::make_shared<ActiveRun>();
     run->epoch = ++nextRunEpoch_;
     run->mode  = mode;
+    if (mode == RunMode::Streaming)
+        run->recovery = std::exchange(restoredStreamRecovery_, {});
     run->llm   = llmService;
     run->tools = toolRegistry;
     activeRun_ = run;
@@ -454,8 +458,10 @@ void QSocAgent::finishStreamRun(const ActiveRunPtr &run, RunOutcome outcome, con
     QString                   finalPayload   = payload;
     const auto                persistOutcome = [this](RunOutcome value) {
         const PersistencePoint point = value == RunOutcome::Complete ? PersistencePoint::Completed
-                                       : value == RunOutcome::Error  ? PersistencePoint::Error
-                                                                     : PersistencePoint::Aborted;
+                                       : value == RunOutcome::RetryDeferred
+                                           ? PersistencePoint::RetryDeferred
+                                       : value == RunOutcome::Error ? PersistencePoint::Error
+                                                                    : PersistencePoint::Aborted;
         return runPersistenceBarrier(point);
     };
     bool persisted = persistOutcome(outcome);
@@ -498,7 +504,7 @@ void QSocAgent::finishStreamRun(const ActiveRunPtr &run, RunOutcome outcome, con
 
     if (outcome == RunOutcome::Complete) {
         emit owner->runComplete(finalPayload);
-    } else if (outcome == RunOutcome::Error) {
+    } else if (outcome == RunOutcome::Error || outcome == RunOutcome::RetryDeferred) {
         emit owner->runError(finalPayload);
     } else {
         emit owner->runAborted(finalPayload);
@@ -626,6 +632,9 @@ bool QSocAgent::drainQueuedRequests(const ActiveRunPtr &run)
         if (!canContinue()) {
             return false;
         }
+        run->recovery.corrected   = false;
+        run->recovery.compactions = 0;
+        run->transportRetries     = 0;
         owner->addUserRequest(request);
         owner->appendTurnContext(true);
     }
@@ -1055,12 +1064,9 @@ void QSocAgent::startStream(const std::optional<QString> &userQuery, bool restor
     const ActiveRunPtr        run = beginRun(RunMode::Streaming);
     const QPointer<QSocAgent> owner(this);
     retryTimer->stop();
-    retryEpoch_               = 0;
-    streamIteration           = 0;
-    currentRetryCount         = 0;
-    contextOverflowRetryCount = 0;
-    emptyResponseRetryCount   = 0;
-    planNudgeUsed             = false;
+    retryEpoch_     = 0;
+    streamIteration = 0;
+    planNudgeUsed   = false;
     streamFinalContent.clear();
 
     if (restoredSession) {
@@ -1173,7 +1179,8 @@ void QSocAgent::handleStreamChunk(const QString &chunk)
     }
 
     /* Estimate output tokens from this chunk */
-    int chunkTokens = estimateTokens(chunk);
+    run->responseTextSeen = run->responseTextSeen || !chunk.trimmed().isEmpty();
+    int chunkTokens       = estimateTokens(chunk);
     addTokenCount(totalOutputTokens, chunkTokens);
     streamFinalContent += chunk;
 
@@ -1235,16 +1242,65 @@ int QSocAgent::backoffDelayMs(int attempt, bool rateLimit)
      * waits start higher because the server explicitly asked us to slow
      * down. Jitter de-synchronizes many sub-agents that hit the same
      * limit on the same tick, avoiding a thundering-herd re-retry. */
-    const int        safeAttempt = qMax(attempt, 1);
-    const qint64     baseMs      = rateLimit ? 2000 : 500;
-    constexpr qint64 capMs       = 30000;
-    const int        shift       = qMin(safeAttempt - 1, 16); /* avoid overflow */
-    const qint64     delay       = qMin(baseMs * (qint64{1} << shift), capMs);
-    const int        jitter = QRandomGenerator::global()->bounded(static_cast<int>(baseMs / 2) + 1);
+    const int    safeAttempt = qMax(attempt, 1);
+    const qint64 baseMs      = rateLimit ? 2000 : 500;
+    const int    shift       = qMin(safeAttempt - 1, 16); /* avoid overflow */
+    const qint64 delay       = qMin<qint64>(baseMs * (qint64{1} << shift), maxStreamRetryDelayMs);
+    const int    jitter = QRandomGenerator::global()->bounded(static_cast<int>(baseMs / 2) + 1);
     return static_cast<int>(delay) + jitter;
 }
 
-void QSocAgent::handleStreamError(const QString &error)
+QSocAgent::StreamRecovery QSocAgent::streamRecovery() const
+{
+    return activeRun_ ? activeRun_->recovery : StreamRecovery{};
+}
+
+void QSocAgent::restoreStreamRecovery(StreamRecovery recovery)
+{
+    restoredStreamRecovery_ = recovery;
+}
+
+void QSocAgent::scheduleStreamRetry(
+    const ActiveRunPtr &run, const QString &error, int delayMs, int attempt, int maxAttempts)
+{
+    const QPointer<QSocAgent> owner(this);
+    teardownStreamMonitor(QString());
+    emit retrying(attempt, maxAttempts, error);
+    if (owner.isNull() || !owner->isCurrentRun(run))
+        return;
+    if (owner->agentConfig.verbose) {
+        emit owner->verboseOutput(QString("[Retry %1/%2 in %3ms: %4]")
+                                      .arg(attempt)
+                                      .arg(maxAttempts)
+                                      .arg(delayMs)
+                                      .arg(error));
+        if (owner.isNull())
+            return;
+    }
+    switch (owner->checkpointRun(run)) {
+    case CheckpointAction::Continue:
+        owner->retryEpoch_ = run->epoch;
+        owner->retryTimer->start(delayMs);
+        break;
+    case CheckpointAction::Restart:
+        owner->processStreamIteration();
+        break;
+    case CheckpointAction::Terminal:
+        break;
+    }
+}
+
+void QSocAgent::retryStreamWithCorrection(const ActiveRunPtr &run, const QString &error)
+{
+    if (run->recovery.corrected || run->responseTextSeen) {
+        finishStreamRun(run, RunOutcome::Error, error);
+        return;
+    }
+    run->recovery.corrected = true;
+    scheduleStreamRetry(run, error, 0, 1, 1);
+}
+
+void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
 {
     const QPointer<QSocAgent> owner(this);
     const ActiveRunPtr        run = activeRun_;
@@ -1252,8 +1308,7 @@ void QSocAgent::handleStreamError(const QString &error)
         || sender() != run->llm.data()) {
         return;
     }
-    const quint64 epoch     = run ? run->epoch : 0;
-    const auto    isCurrent = [owner, run]() {
+    const auto isCurrent = [owner, run]() {
         return !owner.isNull() && owner->isCurrentRun(run) && run->mode == RunMode::Streaming;
     };
     const auto finishAbort = [owner, run, isCurrent]() {
@@ -1281,6 +1336,16 @@ void QSocAgent::handleStreamError(const QString &error)
     if (finishAbort()) {
         return;
     }
+    if (run->responseTextSeen) {
+        owner->finishStreamRun(
+            run, RunOutcome::Error, QStringLiteral("Incomplete response: %1").arg(error));
+        return;
+    }
+    if (details.kind == QLLMStreamFailure::ThinkingLoop
+        || details.kind == QLLMStreamFailure::EmptyResponse) {
+        owner->retryStreamWithCorrection(run, error);
+        return;
+    }
 
     /* Only explicit context-window errors permit a compaction retry. */
     static constexpr int maxCompactRetries = 2;
@@ -1300,11 +1365,11 @@ void QSocAgent::handleStreamError(const QString &error)
     const bool isHttp400         = error.startsWith("[HTTP 400]");
     const bool isContextOverflow = hasContextPhrase
                                    && (isHttp413 || isHttp400 || !error.startsWith("[HTTP "));
-    if (isContextOverflow && owner->contextOverflowRetryCount < maxCompactRetries) {
-        owner->contextOverflowRetryCount++;
+    if (isContextOverflow && run->recovery.compactions < maxCompactRetries) {
+        ++run->recovery.compactions;
         if (owner->agentConfig.verbose) {
             emit verboseOutput(QString("[Context overflow %1/%2: preparing a smaller request]")
-                                   .arg(owner->contextOverflowRetryCount)
+                                   .arg(run->recovery.compactions)
                                    .arg(maxCompactRetries));
             if (finishAbort()) {
                 return;
@@ -1320,53 +1385,50 @@ void QSocAgent::handleStreamError(const QString &error)
         }
     }
 
-    /* Classify the error. Rate-limit (429/503/529/overloaded) and
-     * transient (timeout/network/connection) errors are retried; the
-     * provider's 429 backpressure plus this client-side backoff is the
-     * real flow-control mechanism once sub-agent concurrency is
-     * unbounded. */
-    const RetryKind kind = classifyRetry(error);
-
-    if (kind != RetryKind::None && owner->currentRetryCount < owner->agentConfig.maxRetries) {
-        owner->currentRetryCount++;
-        const bool rateLimited = (kind == RetryKind::RateLimited);
-        const int  delayMs     = backoffDelayMs(owner->currentRetryCount, rateLimited);
-
-        /* Always emit retrying signal for UI feedback */
-        emit owner->retrying(owner->currentRetryCount, owner->agentConfig.maxRetries, error);
-        if (finishAbort()) {
-            return;
-        }
-
-        if (owner->agentConfig.verbose) {
-            emit verboseOutput(QString("[Retry %1/%2 in %3ms: %4]")
-                                   .arg(owner->currentRetryCount)
-                                   .arg(owner->agentConfig.maxRetries)
-                                   .arg(delayMs)
-                                   .arg(error));
-            if (finishAbort()) {
-                return;
-            }
-        }
-
-        /* Tear down the failed iteration's watchdog now so its stall /
-         * wall-clock timers do not fire a spurious "stuck" during the
-         * backoff wait; processStreamIteration() arms a fresh one. */
-        owner->teardownStreamMonitor(QString());
-        if (!isCurrent()) {
-            return;
-        }
-
-        owner->retryEpoch_ = epoch;
-        owner->retryTimer->start(delayMs);
+    const RetryKind kind = details.kind == QLLMStreamFailure::RateLimited ? RetryKind::RateLimited
+                           : details.kind == QLLMStreamFailure::Transient ? RetryKind::Transient
+                                                                          : classifyRetry(error);
+    if (kind == RetryKind::None) {
+        owner->finishStreamRun(run, RunOutcome::Error, error);
         return;
     }
-
-    /* No more retries or non-retryable error */
-    owner->currentRetryCount         = 0;
-    owner->contextOverflowRetryCount = 0;
-    owner->emptyResponseRetryCount   = 0;
-    owner->finishStreamRun(run, RunOutcome::Error, error);
+    if (details.retryAfterMs > 0) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        run->recovery.notBeforeMs
+            = now + qMin(details.retryAfterMs, std::numeric_limits<qint64>::max() - now);
+    }
+    if (owner->agentConfig.maxRetries == 0) {
+        owner->finishStreamRun(run, RunOutcome::Error, error);
+        return;
+    }
+    if (run->transportRetries >= owner->agentConfig.maxRetries
+        || details.retryAfterMs > maxStreamRetryDelayMs) {
+        if (!owner->persistenceBarrier_ || owner->agentConfig.isSubAgent) {
+            owner->finishStreamRun(run, RunOutcome::Error, error);
+            return;
+        }
+        owner->finishStreamRun(
+            run,
+            RunOutcome::RetryDeferred,
+            QStringLiteral("%1\nUse --resume to retry this request.").arg(error));
+        return;
+    }
+    if (run->recovery.notBeforeMs > 0) {
+        const bool saved = owner->runPersistenceBarrier(PersistencePoint::BeforeRequest);
+        if (finishAbort())
+            return;
+        if (!saved) {
+            owner->finishStreamRun(
+                run, RunOutcome::Error, QStringLiteral("Session persistence failed"));
+            return;
+        }
+    }
+    ++run->transportRetries;
+    const int delay = qMax(
+        backoffDelayMs(run->transportRetries, kind == RetryKind::RateLimited),
+        static_cast<int>(details.retryAfterMs));
+    owner->scheduleStreamRetry(
+        run, error, delay, run->transportRetries, owner->agentConfig.maxRetries);
 }
 
 void QSocAgent::computeRecallForTurn(const QString &query, const ActiveRunPtr &run)
@@ -1522,6 +1584,13 @@ void QSocAgent::processStreamIteration()
     if (checkpoint() == CheckpointAction::Terminal) {
         return;
     }
+    const qint64 waitMs = run->recovery.notBeforeMs - QDateTime::currentMSecsSinceEpoch();
+    if (waitMs > 0) {
+        owner->retryEpoch_ = run->epoch;
+        owner->retryTimer->start(static_cast<int>(qMin<qint64>(waitMs, maxStreamRetryDelayMs)));
+        return;
+    }
+    run->recovery.notBeforeMs = 0;
 
     bool countIteration = true;
     while (!owner.isNull() && owner->isCurrentRun(run)) {
@@ -1544,7 +1613,8 @@ void QSocAgent::processStreamIteration()
         }
 
         /* Check and compress history if needed */
-        owner->compressHistoryIfNeeded(run);
+        if (!run->recovery.corrected && run->recovery.compactions == 0 && run->transportRetries == 0)
+            owner->compressHistoryIfNeeded(run);
         CheckpointAction action = checkpoint();
         if (action == CheckpointAction::Restart) {
             continue;
@@ -1649,6 +1719,7 @@ void QSocAgent::processStreamIteration()
         run->requestSnapshot     = snapshot;
         run->requestGeneration   = owner->requestUsage_.begin(std::move(snapshot));
         addTokenCount(owner->totalInputTokens, inputTokens);
+        run->responseTextSeen = false;
         run->llm->sendChatCompletionStream(messagesWithSystem, tools, temperature, effortLevel);
         return;
     }
@@ -1698,13 +1769,6 @@ void QSocAgent::handleStreamComplete(const json &response)
     owner->checkServerCount();
     auto message = QSocMessageAuthority::withoutInternalKeys(response["choices"][0]["message"]);
 
-    /* A valid streamed response means the connection is healthy: reset
-     * the transient/rate-limit and context-overflow retry budgets so a
-     * later independent stall on a long multi-turn run gets the full
-     * allowance instead of a leaked count. */
-    currentRetryCount         = 0;
-    contextOverflowRetryCount = 0;
-
     /* Persist reported usage for inspection, not as a restored request anchor. */
     if (response.contains("usage") && response["usage"].is_object()) {
         message["_usage"] = response["usage"];
@@ -1712,6 +1776,8 @@ void QSocAgent::handleStreamComplete(const json &response)
 
     /* Check for tool calls */
     if (message.contains("tool_calls") && !message["tool_calls"].empty()) {
+        run->recovery             = {};
+        run->transportRetries     = 0;
         run->toolBatchStart       = messages.size();
         run->toolBatchAttachments = json::array();
         /* Add assistant message with tool calls to history */
@@ -1750,6 +1816,15 @@ void QSocAgent::handleStreamComplete(const json &response)
     if (message.contains("content") && message["content"].is_string()) {
         content = QString::fromStdString(message["content"].get<std::string>());
     }
+    if (content.trimmed().isEmpty()) {
+        accountGoalUsageForIteration(streamPrevTokensEstimate, streamIterationTimer);
+        if (!restartOrStop())
+            owner->retryStreamWithCorrection(
+                run, QStringLiteral("Model stopped without an answer or tool call"));
+        return;
+    }
+    run->recovery         = {};
+    run->transportRetries = 0;
 
     if (agentConfig.verbose) {
         emit verboseOutput(QString("[Assistant]: %1").arg(content));
@@ -1798,70 +1873,7 @@ void QSocAgent::handleStreamComplete(const json &response)
         return;
     }
 
-    if (!content.isEmpty()) {
-        finishStreamRun(run, RunOutcome::Complete, content);
-        return;
-    }
-
-    /* Empty content path. Classify the cause: length-truncated runs
-     * are deterministic and not worth retrying (same prompt would
-     * exhaust the same budget); other empty responses get up to two
-     * retries before surfacing a diagnostic. */
-    QString finishReason;
-    if (response["choices"][0].contains("finish_reason")
-        && response["choices"][0]["finish_reason"].is_string()) {
-        finishReason = QString::fromStdString(
-            response["choices"][0]["finish_reason"].get<std::string>());
-    }
-    const bool hasReasoning = std::ranges::any_of(
-        std::array{"reasoning_content", "reasoning", "reasoning_text"}, [&message](const char *key) {
-            const auto field = message.find(key);
-            return field != message.end() && field->is_string()
-                   && !field->get_ref<const std::string &>().empty();
-        });
-
-    QString diag;
-    bool    retryable = false;
-    if (finishReason == "length" && hasReasoning) {
-        diag = QStringLiteral(
-            "Output truncated by max_output_tokens; the model spent the whole "
-            "budget on reasoning before emitting any reply. Raise "
-            "max_output_tokens or lower effort.");
-    } else if (finishReason == "length") {
-        diag = QStringLiteral(
-            "Output truncated by max_output_tokens before any content was "
-            "emitted. Raise max_output_tokens.");
-    } else if (hasReasoning) {
-        diag      = QStringLiteral("Model returned reasoning content but no reply text.");
-        retryable = true;
-    } else {
-        diag      = QStringLiteral("Empty response from the model.");
-        retryable = true;
-    }
-
-    static constexpr int maxEmptyRetries = 2;
-    if (retryable && emptyResponseRetryCount < maxEmptyRetries) {
-        emptyResponseRetryCount++;
-        /* Drop the empty assistant turn so the retry isn't conditioned
-         * on the model having just produced nothing. */
-        if (!messages.empty()) {
-            messages.erase(messages.end() - 1);
-            ++historyRevision_;
-        }
-        if (agentConfig.verbose) {
-            emit verboseOutput(QString("[Empty response %1/%2: retrying]")
-                                   .arg(emptyResponseRetryCount)
-                                   .arg(maxEmptyRetries));
-            if (restartOrStop()) {
-                return;
-            }
-        }
-        processStreamIteration();
-        return;
-    }
-
-    emptyResponseRetryCount = 0;
-    finishStreamRun(run, RunOutcome::Error, diag);
+    finishStreamRun(run, RunOutcome::Complete, content);
 }
 
 QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run)
@@ -4132,6 +4144,17 @@ json QSocAgent::wireMessages(const QString &systemPrompt) const
         wire.push_back(QSocMessageAuthority::toWire(message));
     }
     injectPerTurnReminders(wire);
+    if (activeRun_ && activeRun_->recovery.corrected) {
+        const auto correction = QStringLiteral(
+            "The previous attempt ended without a result. Use the completed tool results. "
+            "Take the next concrete step allowed by the current mode, or give the answer "
+            "if the task is complete.");
+        const auto service = activeRun_->llm;
+        if (service && service->getCurrentModelConfig().api == LLMApi::OpenAIResponses)
+            wire.push_back({{"role", "developer"}, {"content", wrapSystemReminder(correction)}});
+        else
+            appendTurnReminder(wire, correction);
+    }
     return wire;
 }
 

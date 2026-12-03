@@ -8,7 +8,9 @@
 #include "common/qsocproxy.h"
 
 #include <algorithm>
+#include <array>
 #include <limits>
+#include <QDateTime>
 #include <QDebug>
 #include <QEventLoop>
 #include <QNetworkRequest>
@@ -32,10 +34,15 @@ struct QLLMService::StreamState
     QString                     reasoningField;
     QString                     finishReason;
     QString                     terminalError;
+    QLLMStreamError             errorDetails;
+    QString                     reasoningTail;
+    qsizetype                   reasoningSinceScan = 0;
     QString                     responsesRoute;
     json                        responsesCompletion;
     quint64                     generation         = 0;
     bool                        reasoningMode      = false;
+    bool                        rawChatReasoning   = false;
+    bool                        hasText            = false;
     bool                        consumeScheduled   = false;
     bool                        processing         = false;
     bool                        replyFinished      = false;
@@ -51,6 +58,74 @@ struct QLLMService::StreamState
 };
 
 namespace {
+
+constexpr qsizetype reasoningWindow   = 4096;
+constexpr qsizetype reasoningStride   = 128;
+constexpr qsizetype minimumRepetition = 1024;
+
+bool repeatsReasoningTail(QStringView tail)
+{
+    if (tail.size() < minimumRepetition)
+        return false;
+    constexpr qsizetype                maxPeriod = 1024;
+    std::array<quint16, maxPeriod + 1> prefix{};
+    const qsizetype                    limit = qMin(maxPeriod, tail.size() / 4);
+    const qsizetype                    last  = tail.size() - 1;
+    qsizetype                          left  = 0;
+    qsizetype                          right = 0;
+    /* Z-values on the reversed tail give the matching length for each period. */
+    for (qsizetype period = 1; period <= limit; ++period) {
+        qsizetype matched = period < right ? qMin(right - period, qsizetype(prefix[period - left]))
+                                           : 0;
+        while (period + matched <= last && tail[last - matched] == tail[last - period - matched])
+            ++matched;
+        prefix[period] = static_cast<quint16>(matched);
+        if (period + matched > right) {
+            left  = period;
+            right = period + matched;
+        }
+        const qsizetype repeats = 1 + matched / period;
+        if (repeats >= 4 && period + matched >= minimumRepetition
+            && std::ranges::any_of(tail.last(period), [](QChar ch) { return ch.isLetter(); }))
+            return true;
+    }
+    return false;
+}
+
+qint64 retryAfterMs(const QByteArray &header)
+{
+    if (header.isEmpty())
+        return -1;
+    bool         ok      = false;
+    const qint64 seconds = header.toLongLong(&ok);
+    if (ok && seconds >= 0)
+        return qMin(seconds, std::numeric_limits<qint64>::max() / 1000) * 1000;
+    const auto date = QDateTime::fromString(QString::fromLatin1(header), Qt::RFC2822Date);
+    return date.isValid() ? qMax<qint64>(0, QDateTime::currentDateTimeUtc().msecsTo(date)) : -1;
+}
+
+QLLMStreamFailure classifyNetworkFailure(QNetworkReply::NetworkError error, int status)
+{
+    if (status == 429 || status == 503 || status == 529)
+        return QLLMStreamFailure::RateLimited;
+    if (status >= 500 && status < 600)
+        return QLLMStreamFailure::Transient;
+    if (status >= 400)
+        return QLLMStreamFailure::Other;
+    switch (error) {
+    case QNetworkReply::ConnectionRefusedError:
+    case QNetworkReply::RemoteHostClosedError:
+    case QNetworkReply::HostNotFoundError:
+    case QNetworkReply::TimeoutError:
+    case QNetworkReply::TemporaryNetworkFailureError:
+    case QNetworkReply::NetworkSessionFailedError:
+    case QNetworkReply::ProxyConnectionClosedError:
+    case QNetworkReply::ProxyTimeoutError:
+        return QLLMStreamFailure::Transient;
+    default:
+        return QLLMStreamFailure::Other;
+    }
+}
 
 /* YAML to JSON for pass-through config. Quoted scalars stay strings. */
 json yamlToJson(const YAML::Node &node)
@@ -945,6 +1020,9 @@ std::optional<LLMModelConfig> QLLMService::parseModelEntry(const QString &id, co
         if (node["reasoning"]) {
             modelCfg.reasoning = node["reasoning"].as<bool>();
         }
+        if (node["raw_reasoning"]) {
+            modelCfg.rawReasoning = node["raw_reasoning"].as<bool>();
+        }
         if (const auto levels = node["effort_levels"]; levels) {
             if (!levels.IsSequence() || levels.size() == 0) {
                 QSocConsole::warn()
@@ -1545,11 +1623,13 @@ void QLLMService::sendChatCompletionStream(
     }
     observeReply(reply, observation);
     failed.dismiss();
-    auto state           = std::make_shared<StreamState>();
-    state->observation   = observation;
-    state->reply         = reply;
-    state->reasoningMode = payload.contains("reasoning_effort") || payload.contains("thinking");
-    state->limits        = endpoint.responseLimits;
+    auto state              = std::make_shared<StreamState>();
+    state->observation      = observation;
+    state->reply            = reply;
+    state->reasoningMode    = payload.contains("reasoning_effort") || payload.contains("thinking");
+    state->rawChatReasoning = endpoint.rawReasoning && endpoint.reasoning
+                              && endpoint.api == LLMApi::OpenAIChat;
+    state->limits           = endpoint.responseLimits;
     reply->setReadBufferSize(64 * 1024);
     state->generation = generation;
     if (endpoint.api == LLMApi::OpenAIResponses)
@@ -1571,7 +1651,8 @@ void QLLMService::sendChatCompletionStream(
         }
         stopStreamReply(owner, active);
         if (!owner.isNull()) {
-            emit owner->streamError(QStringLiteral("Request timeout"));
+            emit owner
+                ->streamError(QStringLiteral("Request timeout"), {QLLMStreamFailure::Transient});
         }
     });
     timer->start(endpoint.timeout);
@@ -1622,6 +1703,8 @@ void QLLMService::sendChatCompletionStream(
             const int httpStatus
                 = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             active->terminalError = QString("[HTTP %1] ").arg(httpStatus) + reply->errorString();
+            active->errorDetails.kind         = classifyNetworkFailure(reply->error(), httpStatus);
+            active->errorDetails.retryAfterMs = retryAfterMs(reply->rawHeader("Retry-After"));
             if (!readStreamReply(owner, active))
                 return;
             active->transportFailed = true;
@@ -1761,12 +1844,30 @@ void QLLMService::consumeStream(const QPointer<QLLMService> &owner, const Stream
         failStream(owner, state, QStringLiteral("Malformed streaming response from LLM"));
         return;
     }
+    if (result != ParseResult::Done && state->finishReason.isEmpty()) {
+        state->errorDetails.kind = QLLMStreamFailure::Transient;
+        failStream(owner, state, QStringLiteral("LLM stream closed before a terminal event"));
+        return;
+    }
 
     const bool replyFinished = state->replyFinished;
     const json response      = buildStreamResponse(state);
     QString    validationError;
     if (!extractAssistantMessage(response, nullptr, &validationError, state->limits)) {
         failStream(owner, state, validationError);
+        return;
+    }
+    const auto finish = response["choices"][0].value("finish_reason", std::string());
+    if (finish == "length") {
+        failStream(owner, state, QStringLiteral("LLM response truncated at its token limit"));
+        return;
+    }
+    if (finish == "content_filter") {
+        failStream(owner, state, QStringLiteral("LLM response was filtered"));
+        return;
+    }
+    if (detectReasoningLoop(state, {})) {
+        failStream(owner, state, state->terminalError);
         return;
     }
     if (!owner->claimTerminal(state, StreamOutcome::Completed)) {
@@ -1790,8 +1891,38 @@ void QLLMService::failStream(
     }
     stopStreamReply(owner, state);
     if (!owner.isNull()) {
-        emit owner->streamError(capErrorText(error));
+        emit owner->streamError(capErrorText(error), state->errorDetails);
     }
+}
+
+bool QLLMService::detectReasoningLoop(const StreamStatePtr &state, const QString &delta)
+{
+    if (state->hasText)
+        return false;
+    const auto check = [&state] {
+        if (!repeatsReasoningTail(state->reasoningTail))
+            return false;
+        state->terminalError     = QStringLiteral("Model reasoning repeated an exact cycle");
+        state->errorDetails.kind = QLLMStreamFailure::ThinkingLoop;
+        return true;
+    };
+    if (delta.isEmpty())
+        return check();
+    for (qsizetype offset = 0; offset < delta.size();) {
+        const qsizetype count
+            = qMin(reasoningStride - state->reasoningSinceScan, delta.size() - offset);
+        state->reasoningTail.append(QStringView(delta).mid(offset, count));
+        if (state->reasoningTail.size() > reasoningWindow)
+            state->reasoningTail.remove(0, state->reasoningTail.size() - reasoningWindow);
+        offset += count;
+        state->reasoningSinceScan += count;
+        if (state->reasoningSinceScan == reasoningStride) {
+            state->reasoningSinceScan = 0;
+            if (check())
+                return true;
+        }
+    }
+    return false;
 }
 
 void QLLMService::stopStreamReply(const QPointer<QLLMService> &owner, const StreamStatePtr &state)
@@ -1952,7 +2083,8 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
     }
     /* Check for stream end */
     if (line == QByteArrayLiteral("[DONE]")) {
-        return ParseResult::Done;
+        return state->responsesRoute.isEmpty() && !state->anthropic ? ParseResult::Done
+                                                                    : ParseResult::NeedMore;
     }
 
     if (!qllmJsonDepthAllowed(
@@ -2029,7 +2161,14 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
             }
         }
     }
+    const bool    hasContent = delta.contains("content") && delta["content"].is_string();
+    const QString content    = hasContent ? QString::fromStdString(
+                                                delta["content"].get_ref<const std::string &>())
+                                          : QString();
+    state->hasText           = state->hasText || !content.trimmed().isEmpty();
     for (const QString &reasoning : reasoningParts) {
+        if (state->rawChatReasoning && detectReasoningLoop(state, reasoning))
+            return ParseResult::ProviderError;
         if (state->reasoningField.isEmpty()) {
             state->reasoningField = reasoningField;
         }
@@ -2041,8 +2180,7 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
     }
 
     /* Handle content chunks */
-    if (delta.contains("content") && delta["content"].is_string()) {
-        QString content = QString::fromStdString(delta["content"].get<std::string>());
+    if (hasContent) {
         state->content += content;
         emit owner->streamChunk(content);
         if (!isStreamActive(owner, state)) {
@@ -2147,7 +2285,8 @@ QLLMService::ParseResult QLLMService::parseResponsesEvent(
     const QPointer<QLLMService> &owner, const StreamStatePtr &state, const json &event)
 {
     try {
-        const auto &type = event.at("type").get_ref<const std::string &>();
+        const auto &type          = event.at("type").get_ref<const std::string &>();
+        state->sawAssistantChoice = state->sawAssistantChoice || type.starts_with("response.");
         if (type == "response.completed" || type == "response.failed"
             || type == "response.incomplete") {
             const auto &response = event.at("response");
@@ -2157,10 +2296,12 @@ QLLMService::ParseResult QLLMService::parseResponsesEvent(
                 = QLLMResponses::toChatResponse(response, state->responsesRoute);
             state->usage = response.value("usage", json::object());
             if (state->responsesCompletion.contains("error")) {
+                if (type == "response.completed" && response.at("output").is_array()
+                    && response.at("output").empty())
+                    state->errorDetails.kind = QLLMStreamFailure::EmptyResponse;
                 state->terminalError = providerStreamError(state->responsesCompletion.at("error"));
                 return ParseResult::ProviderError;
             }
-            state->sawAssistantChoice = true;
             return ParseResult::Done;
         }
         if (type == "error") {
@@ -2168,12 +2309,16 @@ QLLMService::ParseResult QLLMService::parseResponsesEvent(
             return ParseResult::ProviderError;
         }
         if (type == "response.output_text.delta" || type == "response.refusal.delta") {
-            emit owner->streamChunk(QString::fromStdString(event.at("delta").get<std::string>()));
+            const auto text = QString::fromStdString(event.at("delta").get<std::string>());
+            state->hasText  = state->hasText || !text.trimmed().isEmpty();
+            emit owner->streamChunk(text);
         } else if (
             type == "response.reasoning_summary_text.delta"
             || type == "response.reasoning_text.delta") {
-            emit owner->streamReasoningChunk(
-                QString::fromStdString(event.at("delta").get<std::string>()));
+            const auto reasoning = QString::fromStdString(event.at("delta").get<std::string>());
+            if (type == "response.reasoning_text.delta" && detectReasoningLoop(state, reasoning))
+                return ParseResult::ProviderError;
+            emit owner->streamReasoningChunk(reasoning);
         } else if (type == "response.output_item.added" && event.at("item").at("type") == "function_call") {
             const auto &item  = event.at("item");
             const int   index = event.at("output_index").get<int>();
@@ -2276,6 +2421,7 @@ QLLMService::ParseResult QLLMService::parseAnthropicEvent(
         }
     }
     if (!delta.text.isEmpty()) {
+        state->hasText = true;
         emit owner->streamChunk(delta.text);
         if (!isStreamActive(owner, state)) {
             return ParseResult::Stopped;

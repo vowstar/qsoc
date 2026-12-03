@@ -27,6 +27,20 @@
 
 using json = nlohmann::json;
 
+enum class QLLMStreamFailure : std::uint8_t {
+    Other,
+    Transient,
+    RateLimited,
+    ThinkingLoop,
+    EmptyResponse
+};
+
+struct QLLMStreamError
+{
+    QLLMStreamFailure kind         = QLLMStreamFailure::Other;
+    qint64            retryAfterMs = -1;
+};
+
 /**
  * @brief Wire API of a model entry, chosen by its `api` key.
  */
@@ -69,6 +83,7 @@ struct LLMModelConfig
     QStringList        effortLevels;      /* Empty keeps legacy, unrestricted requests */
     bool               effortSet = false; /* The entry names an effort, even an empty one */
     bool               reasoning = true;  /* False: the model cannot reason, effort is never sent */
+    bool               rawReasoning = false; /* Chat endpoint exposes raw reasoning deltas. */
     /* Sent as chat_template_kwargs on openai-chat requests when not empty. */
     nlohmann::json chatTemplateKwargs = nlohmann::json::object();
     /* Prompt token counter: auto, o200k, bytes, or a count endpoint URL */
@@ -406,7 +421,7 @@ signals:
      * @brief Signal emitted when an error occurs during streaming
      * @param error Error message
      */
-    void streamError(const QString &error);
+    void streamError(const QString &error, QLLMStreamError details = {});
 
 private:
     enum class StreamOutcome : std::uint8_t {
@@ -526,6 +541,7 @@ private:
         const QPointer<QLLMService> &owner, const StreamStatePtr &state, const json &event);
     static ParseResult parseAnthropicEvent(
         const QPointer<QLLMService> &owner, const StreamStatePtr &state, const json &event);
+    static bool detectReasoningLoop(const StreamStatePtr &state, const QString &delta);
     static json buildStreamResponse(const StreamStatePtr &state);
 
     QLLMDiagnostics diagnostics_;

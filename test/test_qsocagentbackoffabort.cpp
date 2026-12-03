@@ -56,7 +56,8 @@ struct MockResponse
     int        statusCode = 200;
     QByteArray contentType;
     QByteArray body;
-    bool       holdOpen = false;
+    bool       holdOpen   = false;
+    QByteArray retryAfter = {};
 };
 
 json buildToolCalls(const QStringList &names)
@@ -106,13 +107,33 @@ public:
     }
 
     void enqueueError(
-        int statusCode, const QString &message = QStringLiteral("temporarily unavailable"))
+        int               statusCode,
+        const QString    &message    = QStringLiteral("temporarily unavailable"),
+        const QByteArray &retryAfter = {})
     {
         const json body = {{"error", {{"message", message.toStdString()}}}};
         responses_.enqueue(
             {statusCode,
              QByteArrayLiteral("application/json"),
-             QByteArray::fromStdString(body.dump())});
+             QByteArray::fromStdString(body.dump()),
+             false,
+             retryAfter});
+    }
+
+    void enqueueDeltas(const QList<json> &deltas, const QString &finish = {}, bool done = false)
+    {
+        QByteArray body;
+        const auto append = [&body](const json &choice) {
+            const json event = {{"choices", json::array({choice})}};
+            body += "data: " + QByteArray::fromStdString(event.dump()) + "\n\n";
+        };
+        for (const auto &delta : deltas)
+            append({{"delta", delta}});
+        if (!finish.isEmpty())
+            append({{"delta", json::object()}, {"finish_reason", finish.toStdString()}});
+        if (done)
+            body += "data: [DONE]\n\n";
+        responses_.enqueue({200, QByteArrayLiteral("text/event-stream"), std::move(body)});
     }
 
     void enqueueStream(const QString &content, const json &usage = json::object())
@@ -286,7 +307,10 @@ private:
                                   + reason + QByteArrayLiteral("\r\nContent-Type: ")
                                   + response.contentType + QByteArrayLiteral("\r\nContent-Length: ")
                                   + QByteArray::number(response.body.size())
-                                  + QByteArrayLiteral("\r\nConnection: close\r\n\r\n");
+                                  + QByteArrayLiteral("\r\nConnection: close\r\n");
+        if (!response.retryAfter.isEmpty())
+            headers += "Retry-After: " + response.retryAfter + "\r\n";
+        headers += "\r\n";
         socket->write(headers + response.body);
         socket->flush();
         socket->disconnectFromHost();
@@ -2263,6 +2287,9 @@ private slots:
             case QSocAgent::PersistencePoint::Completed:
                 name = QStringLiteral("completed");
                 break;
+            case QSocAgent::PersistencePoint::RetryDeferred:
+                name = QStringLiteral("retry deferred");
+                break;
             case QSocAgent::PersistencePoint::Error:
                 name = QStringLiteral("error");
                 break;
@@ -2610,6 +2637,155 @@ private slots:
 
         QCOMPARE(agent->run(QStringLiteral("continue")), QStringLiteral("[Agent aborted]"));
         QVERIFY(owner.isNull());
+    }
+
+    void retryCombinationKeepsOneCorrectionAndToolResult()
+    {
+        MockServer server;
+        QVERIFY(server.listen());
+        SideEffectTool tool;
+        server.enqueueToolCall(tool.getName());
+        server.enqueueError(500);
+        const QString loop = QStringLiteral("I am still checking timing.\n").repeated(38);
+        QList<json>   deltas;
+        for (qsizetype pos = 0; pos < loop.size(); pos += 29)
+            deltas.append(json{{"reasoning_content", loop.mid(pos, 29).toStdString()}});
+        server.enqueueDeltas(deltas, QStringLiteral("stop"), true);
+        server.enqueueError(429, QStringLiteral("rate limit"), QByteArrayLiteral("6"));
+        server.enqueueStream(QStringLiteral("recovered"));
+
+        QElapsedTimer limitWait;
+        qint64        waitedMs = -1;
+        server.setRequestObserver([&](int index) {
+            if (index == 3)
+                limitWait.start();
+            if (index == 4 && limitWait.isValid())
+                waitedMs = limitWait.elapsed();
+        });
+        QLLMService service;
+        configureService(service, server);
+        auto endpoint         = service.getCurrentModelConfig();
+        endpoint.rawReasoning = true;
+        service.setModel(endpoint);
+        QSocToolRegistry registry;
+        registry.registerTool(&tool);
+        auto config        = testConfig();
+        config.maxRetries  = 2;
+        config.maxTurns    = 8;
+        config.effortLevel = QStringLiteral("high");
+        QSocAgent  agent(nullptr, &service, &registry, config);
+        QSignalSpy completed(&agent, &QSocAgent::runComplete);
+
+        agent.runStream(QStringLiteral("Check the clock"));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 13000);
+        QCOMPARE(completed.first().at(0).toString(), QStringLiteral("recovered"));
+        QCOMPARE(server.requestCount(), 5);
+        QCOMPARE(tool.executeCount(), 1);
+        QVERIFY(waitedMs >= 6000);
+        QCOMPARE(server.requestBody(1), server.requestBody(2));
+        QCOMPARE(server.requestBody(3), server.requestBody(4));
+        QCOMPARE(server.requestBody(4).count("The previous attempt ended without a result"), 1);
+        QVERIFY(server.requestBody(4).contains("\"reasoning_effort\":\"high\""));
+        QVERIFY(server.requestBody(4).contains("effect recorded"));
+    }
+
+    void emptyResponseDoesNotRenewNetworkRetries()
+    {
+        MockServer server;
+        QVERIFY(server.listen());
+        server.enqueueError(500);
+        server.enqueueDeltas(
+            {json{{"reasoning_content", "No answer yet."}}}, QStringLiteral("stop"), true);
+        server.enqueueError(500);
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        auto             config = testConfig();
+        config.maxTurns         = 8;
+        QSocAgent                 agent(nullptr, &service, &registry, config);
+        QSocAgent::StreamRecovery deferred;
+        agent.setPersistenceBarrier([&](QSocAgent::PersistencePoint point, const QString &) {
+            if (point == QSocAgent::PersistencePoint::RetryDeferred)
+                deferred = agent.streamRecovery();
+            return true;
+        });
+        QSignalSpy errors(&agent, &QSocAgent::runError);
+        agent.runStream(QStringLiteral("Check the clock"));
+        QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 5000);
+        QCOMPARE(server.requestCount(), 3);
+        QVERIFY(deferred.corrected);
+        QVERIFY(errors.first().at(0).toString().contains("--resume"));
+    }
+
+    void repeatedReasoningCanBeFollowedByAnAnswer_data()
+    {
+        QTest::addColumn<bool>("raw");
+        QTest::newRow("raw") << true;
+        QTest::newRow("summary") << false;
+    }
+
+    void repeatedReasoningCanBeFollowedByAnAnswer()
+    {
+        QFETCH(bool, raw);
+        MockServer server;
+        QVERIFY(server.listen());
+        const QString loop = QStringLiteral("I am still checking RTL logs.\n").repeated(36);
+        server.enqueueDeltas(
+            {json{{"reasoning_content", loop.toStdString()}}, json{{"content", "clock checked"}}},
+            QStringLiteral("stop"));
+        server.enqueueStream(QStringLiteral("corrected"));
+        QLLMService service;
+        configureService(service, server);
+        auto endpoint         = service.getCurrentModelConfig();
+        endpoint.rawReasoning = raw;
+        service.setModel(endpoint);
+        QSocToolRegistry registry;
+        QSocAgent        agent(nullptr, &service, &registry, testConfig());
+        QSignalSpy       completed(&agent, &QSocAgent::runComplete);
+
+        agent.runStream(QStringLiteral("Check the clock"));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 5000);
+        QCOMPARE(server.requestCount(), raw ? 2 : 1);
+        QCOMPARE(
+            completed.first().at(0).toString(),
+            raw ? QStringLiteral("corrected") : QStringLiteral("clock checked"));
+    }
+
+    void incompleteStreamDoesNotRunToolOrCommitText_data()
+    {
+        QTest::addColumn<bool>("toolOnly");
+        QTest::addColumn<QString>("finish");
+        QTest::newRow("tool-eof") << true << QString();
+        QTest::newRow("text-eof") << false << QString();
+        QTest::newRow("tool-truncated") << true << QStringLiteral("length");
+        QTest::newRow("text-truncated") << false << QStringLiteral("length");
+    }
+
+    void incompleteStreamDoesNotRunToolOrCommitText()
+    {
+        QFETCH(bool, toolOnly);
+        QFETCH(QString, finish);
+        MockServer server;
+        QVERIFY(server.listen());
+        SideEffectTool tool;
+        const json     delta = toolOnly ? json{{"tool_calls", buildToolCalls({tool.getName()})}}
+                                        : json{{"content", "partial draft"}};
+        server.enqueueDeltas({delta}, finish, !finish.isEmpty());
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        registry.registerTool(&tool);
+        auto config       = testConfig();
+        config.maxRetries = 0;
+        QSocAgent  agent(nullptr, &service, &registry, config);
+        QSignalSpy errors(&agent, &QSocAgent::runError);
+        agent.runStream(QStringLiteral("Check the clock"));
+        QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 5000);
+        QCOMPARE(server.requestCount(), 1);
+        QCOMPARE(tool.executeCount(), 0);
+        QVERIFY(!QString::fromStdString(agent.getMessages().dump()).contains("partial draft"));
+        QVERIFY(errors.first().at(0).toString().contains(
+            finish.isEmpty() ? "before a terminal event" : "truncated"));
     }
 
     void abortDuringBackoff_data()

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "agent/qsocsession.h"
+#include "agent/qsocsessionrecovery.h"
 #include "common/qsocpaths.h"
 #include "qsoc_test.h"
 
@@ -47,6 +48,37 @@ class Test : public QObject
     Q_OBJECT
 
 private slots:
+    void deferredRequestRequiresTheSavedHistory()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+        const QString id   = QSocSession::generateId();
+        const QString path = QDir(QSocSession::sessionsDir(tempDir.path())).filePath(id + ".jsonl");
+        QSocSession   session(id, path);
+        auto record = startedRun(QStringLiteral("run-a"), QStringLiteral("Check the clock"));
+        QVERIFY(session.appendRun(record));
+        const json history      = json::array({{{"role", "user"}, {"content", "Check the clock"}}});
+        record.event            = QSocSession::RunEvent::RetryDeferred;
+        record.historyDigest    = QSocSession::historyDigest(history);
+        record.retryNotBeforeMs = QDateTime::currentMSecsSinceEpoch() + 60000;
+        record.recoveryCorrected   = true;
+        record.recoveryCompactions = 1;
+        QVERIFY(session.appendRun(record));
+
+        const auto pending = QSocSession::latestRun(path);
+        QVERIFY(pending.has_value());
+        QCOMPARE(pending->event, QSocSession::RunEvent::RetryDeferred);
+        QCOMPARE(pending->retryNotBeforeMs, record.retryNotBeforeMs);
+        QCOMPARE(pending->recoveryCompactions, 1);
+        QVERIFY(pending->recoveryCorrected);
+        QCOMPARE(
+            QSocSessionRecovery::makePlan(pending, history, record, {}).action,
+            QSocSessionRecovery::Action::ResumeHistory);
+        QCOMPARE(
+            QSocSessionRecovery::makePlan(pending, json::array(), record, {}).action,
+            QSocSessionRecovery::Action::Wait);
+    }
+
     void testAppendSnapshotAfterTornTail()
     {
         QTemporaryDir directory;

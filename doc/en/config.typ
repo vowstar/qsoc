@@ -228,6 +228,10 @@ qsoc leaves requests disabled until then.
     [`reasoning`],
     [`false` marks a model without reasoning: no effort is sent, whatever
      `effort` or `/effort` says. Default `true`],
+    [`raw_reasoning`],
+    [Set `true` for an `openai-chat` endpoint that sends raw reasoning
+     deltas. QSoC checks those deltas for long exact repetitions. Default
+     `false`],
     [`chat_template_kwargs`],
     [Map sent unchanged as `chat_template_kwargs` in every `openai-chat`
      request to this entry. Servers that render a chat template (vLLM,

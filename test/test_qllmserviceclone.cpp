@@ -1401,41 +1401,59 @@ private slots:
         QVERIFY(std::find(input.begin(), input.end(), item) != input.end());
     }
 
-    void responsesInterruptedStream_data()
+    void interruptedProviderStream_data()
     {
+        QTest::addColumn<bool>("messagesApi");
         QTest::addColumn<QByteArray>("end");
-        QTest::newRow("early-eof") << QByteArray();
-        QTest::newRow("chat-sentinel") << QByteArray("data: [DONE]\n\n");
+        QTest::addColumn<bool>("transient");
+        QTest::newRow("responses-eof") << false << QByteArray() << true;
+        QTest::newRow("responses-chat-sentinel") << false << QByteArray("data: [DONE]\n\n") << true;
+        QTest::newRow("messages-chat-sentinel") << true << QByteArray("data: [DONE]\n\n") << true;
         QTest::newRow("provider-error")
-            << multilineEvent({{"type", "error"}, {"message", "unavailable"}}, "\n");
-        QTest::newRow("incomplete") << multilineEvent(
-            {{"type", "response.incomplete"},
-             {"response",
-              {{"status", "incomplete"},
-               {"incomplete_details", {{"reason", "max_output_tokens"}}}}}},
-            "\n");
+            << false << multilineEvent({{"type", "error"}, {"message", "unavailable"}}, "\n")
+            << false;
+        QTest::newRow("incomplete")
+            << false
+            << multilineEvent(
+                   {{"type", "response.incomplete"},
+                    {"response",
+                     {{"status", "incomplete"},
+                      {"incomplete_details", {{"reason", "max_output_tokens"}}}}}},
+                   "\n")
+            << false;
     }
 
-    void responsesInterruptedStream()
+    void interruptedProviderStream()
     {
+        QFETCH(bool, messagesApi);
         QFETCH(QByteArray, end);
+        QFETCH(bool, transient);
         MockHttpServer server;
         QVERIFY(server.listen());
         const json partial
-            = {{"type", "response.output_item.added"},
-               {"output_index", 0},
-               {"item", {{"type", "function_call"}, {"name", "lookup"}, {"call_id", "one"}}}};
+            = messagesApi
+                  ? json{{"type", "message_start"}, {"message", json::object()}}
+                  : json{
+                        {"type", "response.output_item.added"},
+                        {"output_index", 0},
+                        {"item",
+                         {{"type", "function_call"}, {"name", "lookup"}, {"call_id", "one"}}}};
         server.enqueue(
             {QByteArrayLiteral("text/event-stream"), multilineEvent(partial, "\n") + end});
         QLLMService llm;
         auto        endpoint = endpointFor(server);
-        endpoint.api         = LLMApi::OpenAIResponses;
+        endpoint.api         = messagesApi ? LLMApi::AnthropicMessages : LLMApi::OpenAIResponses;
         llm.setModel(endpoint);
         StreamEvents events;
         recordStreamEvents(&llm, &events);
+        auto failure = QLLMStreamFailure::Other;
+        connect(&llm, &QLLMService::streamError, &events, [&](const QString &, QLLMStreamError error) {
+            failure = error.kind;
+        });
         llm.sendChatCompletionStream(json::array(), json::array());
         QVERIFY(waitUntil([&] { return !events.errors.empty() || !events.completed.empty(); }));
         QCOMPARE(events.errors.size(), 1);
+        QCOMPARE(failure, transient ? QLLMStreamFailure::Transient : QLLMStreamFailure::Other);
         QVERIFY(events.completed.empty());
     }
 

@@ -47,6 +47,7 @@ public:
         Checkpoint,
         ToolStarted,
         Completed,
+        RetryDeferred,
         Error,
         Aborted,
     };
@@ -61,8 +62,11 @@ public:
         QStringList startedToolCallIds;
         int         messageCount = -1;
         QString     historyDigest;
-        bool        inputReplaySafe = false;
-        bool        contextPresent  = false;
+        qint64      retryNotBeforeMs    = 0;
+        int         recoveryCompactions = 0;
+        bool        recoveryCorrected   = false;
+        bool        inputReplaySafe     = false;
+        bool        contextPresent      = false;
         QString     modelId;
         QString     effortLevel;
         QString     toolPresentation = QStringLiteral("direct");
@@ -77,7 +81,7 @@ public:
         bool isRunning() const
         {
             return event == RunEvent::Started || event == RunEvent::Checkpoint
-                   || event == RunEvent::ToolStarted;
+                   || event == RunEvent::ToolStarted || event == RunEvent::RetryDeferred;
         }
     };
 

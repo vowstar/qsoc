@@ -1272,6 +1272,12 @@ qsoc uses the new history only when it is smaller and fits within 90% of the con
 
 When the provider rejects a request as too long, qsoc compacts and sends the request again. A generic HTTP 413 or an image-size error does not start this. If the summary request fails here, qsoc uses a mechanical summary: the previous summary, the latest user request, and one shortened line per older message. It prints the reason in one dim line and the turn continues. A cancelled compaction does not fall back. At the thresholds and with `/compact`, a failed summary leaves the history unchanged. A conversation too large for one summary request always gets the mechanical summary.
 
+=== Streaming Request Recovery
+
+QSoC retries temporary connection errors, timeouts, and provider overload before a reply starts. The wait increases after each retry and honors the provider's `Retry-After`. Exact reasoning loops and empty replies get one retry with a short instruction to complete the next step. Network retries and input compaction carry this instruction until the step finishes. QSoC keeps the selected model and effort.
+
+A stream cut off after visible reply text reports an incomplete response. QSoC runs tools only from complete responses. A server wait over 30 seconds or an exhausted network retry budget leaves a resumable request. Use `--resume` after the connection recovers or the wait expires. The session picks up with the saved tool results.
+
 #figure(
   align(center)[#table(
     columns: (1fr, 0.6fr),
@@ -2678,7 +2684,7 @@ A session bound to an SSH workspace also gets `--ssh <target> --workspace
 `qsoc agent --ssh build@example.invalid:22 --workspace /srv/work --resume <id>`.
 `/branch` prints the same command for the new branch.
 
-An explicit resume continues an interrupted run only when QSoC can verify its
+An explicit resume continues an interrupted or deferred run only when QSoC can verify its
 saved model, workspace, goal, and local recovery record. Finished or
 inconsistent runs return to the prompt. A tool interrupted in flight is
 reported as uncertain and is never replayed; continuing after it takes a new

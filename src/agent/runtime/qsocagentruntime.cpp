@@ -1356,7 +1356,8 @@ void QSocAgentRuntime::wirePersistence()
         d->observedTerminal = QSocSession::RunEvent::Completed;
     });
     connect(d->agent, &QSocAgent::runError, this, [this](const QString &) {
-        d->observedTerminal = QSocSession::RunEvent::Error;
+        if (d->observedTerminal != QSocSession::RunEvent::RetryDeferred)
+            d->observedTerminal = QSocSession::RunEvent::Error;
     });
     connect(d->agent, &QSocAgent::runAborted, this, [this](const QString &) {
         d->observedTerminal = QSocSession::RunEvent::Aborted;
@@ -1400,6 +1401,9 @@ void QSocAgentRuntime::wirePersistence()
             case QSocAgent::PersistencePoint::Completed:
                 event = QSocSession::RunEvent::Completed;
                 break;
+            case QSocAgent::PersistencePoint::RetryDeferred:
+                event = QSocSession::RunEvent::RetryDeferred;
+                break;
             case QSocAgent::PersistencePoint::Error:
                 event = QSocSession::RunEvent::Error;
                 break;
@@ -1417,6 +1421,13 @@ void QSocAgentRuntime::wirePersistence()
                 .toolCallId = toolCallId,
             };
             d->applyRunContext(this, record);
+            if (event == QSocSession::RunEvent::Checkpoint
+                || event == QSocSession::RunEvent::RetryDeferred) {
+                const auto recovery        = d->agent->streamRecovery();
+                record.retryNotBeforeMs    = recovery.notBeforeMs;
+                record.recoveryCompactions = recovery.compactions;
+                record.recoveryCorrected   = recovery.corrected;
+            }
 
             if (terminal && event != QSocSession::RunEvent::Completed) {
                 if (!d->currentSession->appendRun(record)) {
@@ -1427,6 +1438,8 @@ void QSocAgentRuntime::wirePersistence()
                     d->agent, d->currentSession.get(), d->persistedMessages, d->lastPersistedIndex)) {
                 return false;
             }
+            if (event == QSocSession::RunEvent::RetryDeferred)
+                record.historyDigest = QSocSession::historyDigest(d->persistedMessages);
             if ((!terminal || event == QSocSession::RunEvent::Completed)
                 && !d->currentSession->appendRun(record)) {
                 return false;
@@ -1434,6 +1447,10 @@ void QSocAgentRuntime::wirePersistence()
             if (terminal) {
                 d->runTerminalPersisted = true;
                 QSocSession::removeRecoveryClaim(d->activeRunId);
+            }
+            if (event == QSocSession::RunEvent::RetryDeferred) {
+                d->observedTerminal     = event;
+                d->runTerminalPersisted = true;
             }
             return true;
         });
@@ -2049,7 +2066,10 @@ QSocAgentTurnResult QSocAgentRuntime::runTurn(const QString &input, TurnOrigin o
     }
 
     /* Terminal persistence. */
-    bool saved = true;
+    bool       saved         = true;
+    const bool retryDeferred = d->observedTerminal == QSocSession::RunEvent::RetryDeferred;
+    if (retryDeferred)
+        d->recoveryRequiresInput = true;
     if (!d->activeRunId.isEmpty() && d->currentSession != nullptr) {
         if (!d->runTerminalPersisted && d->observedTerminal != QSocSession::RunEvent::Invalid) {
             QSocSession::RunRecord record{
@@ -2073,7 +2093,8 @@ QSocAgentTurnResult QSocAgentRuntime::runTurn(const QString &input, TurnOrigin o
                             d->lastPersistedIndex);
             }
         }
-        QSocSession::removeRecoveryClaim(d->activeRunId);
+        if (!retryDeferred)
+            QSocSession::removeRecoveryClaim(d->activeRunId);
         d->activeRunId.clear();
     }
     d->observedTerminal     = QSocSession::RunEvent::Invalid;
@@ -2087,7 +2108,7 @@ QSocAgentTurnResult QSocAgentRuntime::runTurn(const QString &input, TurnOrigin o
     }
 
     /* Idle compaction. */
-    {
+    if (!retryDeferred) {
         const qint64 tokens    = d->agent->contextEstimate().upper();
         const qint64 threshold = static_cast<qint64>(
             d->agent->effectiveContextTokens() * d->agent->getConfig().compactThreshold);
