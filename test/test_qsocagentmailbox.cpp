@@ -668,7 +668,7 @@ private slots:
         QVERIFY(!workerWait.has_value());
         const auto rootWait = f.registry.executeToolDeferred(
             QStringLiteral("wait_agent"),
-            {{"from", f.workerId.toStdString()}, {"reply_to", "question"}, {"timeout_ms", 1000}},
+            {{"reply_to", "question"}, {"timeout_ms", 1000}},
             &f.root,
             [&](const QString &value) {
                 const json result = json::parse(value.toStdString());
@@ -678,6 +678,129 @@ private slots:
         QVERIFY(!rootWait.has_value());
         f.send(QStringLiteral("question"));
         QTRY_VERIFY_WITH_TIMEOUT(workerDone && rootDone, 500);
+    }
+
+    void directedWaitRejectsCycles_data()
+    {
+        QTest::addColumn<int>("peerCount");
+        QTest::newRow("self") << 1;
+        QTest::newRow("two-peers") << 2;
+        QTest::newRow("three-peers") << 3;
+    }
+
+    void directedWaitRejectsCycles()
+    {
+        QFETCH(int, peerCount);
+        Fixture            f;
+        QList<QSocAgent *> peers{f.worker};
+        while (peers.size() < peerCount)
+            peers.append(f.addPeer(QStringLiteral("peer")));
+
+        const auto id = [&](qsizetype index) {
+            return peers.at(index)->agentIdentity().toStdString();
+        };
+        for (qsizetype i = 0; i + 1 < peers.size(); ++i) {
+            const auto pending = f.registry.executeToolDeferred(
+                QStringLiteral("wait_agent"),
+                {{"from", id(i + 1)}, {"timeout_ms", 1000}},
+                peers.at(i),
+                [](const QString &) {});
+            QVERIFY(!pending.has_value());
+        }
+
+        const auto rejected = f.registry.executeToolDeferred(
+            QStringLiteral("wait_agent"),
+            {{"from", id(0)}, {"timeout_ms", 1000}},
+            peers.last(),
+            [](const QString &) {});
+        QVERIFY(rejected.has_value());
+        const auto result = json::parse(rejected->toStdString());
+        QCOMPARE(result["error"], json("wait_cycle"));
+        auto expected = json::array({id(peers.size() - 1)});
+        for (qsizetype i = 0; i < peers.size(); ++i)
+            expected.push_back(id(i));
+        QCOMPARE(result["cycle"], expected);
+    }
+
+    void directedWaitChecksAlreadyQueuedMessagesFirst()
+    {
+        Fixture    f;
+        const auto pending = f.registry.executeToolDeferred(
+            QStringLiteral("wait_agent"),
+            {{"from", f.taskId.toStdString()}, {"timeout_ms", 1000}},
+            &f.root,
+            [](const QString &) {});
+        QVERIFY(!pending.has_value());
+
+        const auto poll
+            = f.call(QStringLiteral("wait_agent"), {{"from", "main"}, {"timeout_ms", 0}}, f.worker);
+        QCOMPARE(poll["timed_out"], json(true));
+        QCOMPARE(f.send(QStringLiteral("ready"))["status"], json("ok"));
+        const auto answer = f.call(
+            QStringLiteral("wait_agent"), {{"from", "main"}, {"timeout_ms", 1000}}, f.worker);
+        QCOMPARE(answer["timed_out"], json(false));
+        QCOMPARE(answer["messages"][0]["message_id"], json("ready"));
+    }
+
+    void synchronousWaitReportsACycleAndStillAcceptsTheReply()
+    {
+        Fixture f;
+        json    rejection;
+        json    receipt;
+        QTimer::singleShot(0, &f.root, [&]() {
+            rejection = f.call(
+                QStringLiteral("wait_agent"), {{"from", "main"}, {"timeout_ms", 100}}, f.worker);
+            receipt = f.mailbox->send(f.workerId, f.rootId, "ready", "ready", {}, false);
+        });
+        const auto result = f.call(
+            QStringLiteral("wait_agent"),
+            {{"from", f.workerId.toStdString()}, {"timeout_ms", 1000}});
+        QCOMPARE(rejection["error"], json("wait_cycle"));
+        QCOMPARE(receipt["status"], json("ok"));
+        QCOMPARE(result["timed_out"], json(false));
+        QCOMPARE(result["messages"][0]["message_id"], json("ready"));
+    }
+
+    void directedWaitReleasesItsEdge_data()
+    {
+        QTest::addColumn<QString>("completion");
+        QTest::newRow("message") << QStringLiteral("message");
+        QTest::newRow("timeout") << QStringLiteral("timeout");
+        QTest::newRow("cancel") << QStringLiteral("cancel");
+    }
+
+    void directedWaitReleasesItsEdge()
+    {
+        QFETCH(QString, completion);
+        std::optional<json> result;
+        Fixture             f;
+        const auto          pending = f.registry.executeToolDeferred(
+            QStringLiteral("wait_agent"),
+            {{"from", f.workerId.toStdString()},
+             {"timeout_ms", completion == "timeout" ? 10 : 1000}},
+            &f.root,
+            [&](const QString &value) { result = json::parse(value.toStdString()); });
+        QVERIFY(!pending.has_value());
+        if (completion == "message") {
+            QCOMPARE(
+                f.mailbox->send(
+                    f.workerId, f.rootId, QStringLiteral("ready"), "ready", {}, false)["status"],
+                json("ok"));
+        } else if (completion == "cancel") {
+            f.registry.abortCalls(&f.root);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 500);
+        if (completion == "cancel")
+            QCOMPARE(result.value()["error"], json("cancelled"));
+        else
+            QCOMPARE(result.value()["timed_out"], json(completion == "timeout"));
+
+        const auto opposite = f.registry.executeToolDeferred(
+            QStringLiteral("wait_agent"),
+            {{"from", "main"}, {"timeout_ms", 1000}},
+            f.worker,
+            [](const QString &) {});
+        QVERIFY(!opposite.has_value());
     }
 
     void deferredWaitCancelsOnlyItsCaller()

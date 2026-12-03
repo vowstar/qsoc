@@ -60,9 +60,11 @@ public:
         const QString &from    = {},
         const QString &replyTo = {},
         bool           peek    = false);
-    int  pendingCount(const QString &recipient) const;
-    void cancel(const QString &id);
-    void reset(QSocAgent *root);
+    int         pendingCount(const QString &recipient) const;
+    QStringList beginPeerWait(const QString &waiter, const QString &peer, QObject *call);
+    void        endPeerWait(const QString &waiter, const QObject *call);
+    void        cancel(const QString &id);
+    void        reset(QSocAgent *root);
     /* Id the main agent registers under from now on; empty means random. */
     void           setRootId(const QString &id) { rootId_ = id; }
     void           finish(const QString &id, const QString &result);
@@ -83,6 +85,8 @@ private:
         QString                  taskId;
         QString                  state = QStringLiteral("idle");
         QStringList              pending;
+        QString                  waitTarget;
+        QPointer<QObject>        waitCall;
     };
     struct Delivery
     {

@@ -1700,6 +1700,9 @@ A tool call without a registered calling agent returns `caller_not_registered`.
   leaves them queued. `wait_agent(from?, reply_to?, timeout_ms?)` waits for
   matching messages, up to 60 seconds (30 seconds by default). Unmatched
   messages remain queued; a timeout neither retries nor cancels a request.
+  A blocking wait with `from` returns `wait_cycle` when the peer waits on the
+  caller directly or through other agents. The result lists the agent IDs
+  in the cycle. Answer the waiting peer or report the cycle to the main agent.
 - `interrupt_agent(target)` lets the main agent cancel a child and discard
   its pending messages. Later messages cannot revive that child. Task-panel
   cancellation has the same effect. Start a fresh child for further work.

@@ -462,6 +462,36 @@ int QSocAgentMailbox::pendingCount(const QString &recipient) const
     return agents_.value(recipient).pending.size();
 }
 
+QStringList QSocAgentMailbox::beginPeerWait(const QString &waiter, const QString &peer, QObject *call)
+{
+    auto entry = agents_.find(waiter);
+    if (peer.isEmpty() || entry == agents_.end() || entry->waitCall)
+        return {};
+
+    QStringList chain{waiter};
+    for (QString target = peer;;) {
+        chain.append(target);
+        if (target == waiter)
+            return chain;
+        const auto next = agents_.constFind(target);
+        if (next == agents_.cend() || !next->waitCall)
+            break;
+        target = next->waitTarget;
+    }
+    entry->waitTarget = peer;
+    entry->waitCall   = call;
+    return {};
+}
+
+void QSocAgentMailbox::endPeerWait(const QString &waiter, const QObject *call)
+{
+    auto entry = agents_.find(waiter);
+    if (entry == agents_.end() || entry->waitCall != call)
+        return;
+    entry->waitCall.clear();
+    entry->waitTarget.clear();
+}
+
 void QSocAgentMailbox::cancel(const QString &id)
 {
     auto it = agents_.find(id);

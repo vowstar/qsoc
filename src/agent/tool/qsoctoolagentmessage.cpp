@@ -56,7 +56,7 @@ QString QSocToolAgentMessage::getDescription() const
         return QStringLiteral(
             "Wait for peer messages without blocking other agents. Use reply_to to await a "
             "specific request. Timeout does not resend or cancel that request. Unmatched messages "
-            "remain queued.");
+            "remain queued. A directed wait that would create a cycle returns wait_cycle.");
     return QStringLiteral(
                "Send an agent-authored message to a stable agent_id or task alias from agent_list. "
                "Reuse message_id only for retries of the identical request. reply_to answers a "
@@ -213,64 +213,70 @@ QString QSocToolAgentMessage::execute(const json &arguments)
         return encoded(
             {{"status", "ok"}, {"messages", messages}, {"timed_out", wait && messages.empty()}});
     };
-    if (wait) {
-        const auto timeoutValue = arguments.value("timeout_ms", json(30000));
-        if (timeoutValue < 0 || timeoutValue > 60000)
-            return failure("invalid_timeout");
-        QEventLoop loop;
-        QTimer     timer;
-        timer.setSingleShot(true);
-        const auto ready = [mailbox, context, sender, from, replyTo]() {
-            return !mailbox || !context || context->isCancellationRequested()
-                   || mailbox->stateFor(sender) == QStringLiteral("cancelled")
-                   || mailbox->stateFor(sender) == QStringLiteral("closed")
-                   || !mailbox->take(sender, from, replyTo, true).empty()
-                   || (!from.isEmpty()
-                       && (mailbox->stateFor(from) == QStringLiteral("cancelled")
-                           || mailbox->stateFor(from) == QStringLiteral("closed")));
+    if (!wait)
+        return read();
+    const auto timeoutValue = arguments.value("timeout_ms", json(30000));
+    if (timeoutValue < 0 || timeoutValue > 60000)
+        return failure("invalid_timeout");
+    const auto ready = [mailbox, context, sender, from, replyTo]() {
+        return !mailbox || !context || context->isCancellationRequested()
+               || mailbox->stateFor(sender) == QStringLiteral("cancelled")
+               || mailbox->stateFor(sender) == QStringLiteral("closed")
+               || !mailbox->take(sender, from, replyTo, true).empty()
+               || (!from.isEmpty()
+                   && (mailbox->stateFor(from) == QStringLiteral("cancelled")
+                       || mailbox->stateFor(from) == QStringLiteral("closed")));
+    };
+    const int timeoutMs = timeoutValue.get<int>();
+    if (timeoutMs == 0 || ready())
+        return read();
+
+    const auto cycle = mailbox->beginPeerWait(sender, from, context);
+    if (!cycle.isEmpty()) {
+        auto ids = json::array();
+        for (const auto &id : cycle)
+            ids.push_back(id.toStdString());
+        return encoded(
+            {{"status", "error"},
+             {"error", "wait_cycle"},
+             {"cycle", ids},
+             {"message", "Answer the waiting peer or report the cycle to the main agent."}});
+    }
+
+    const auto observeWait = [&](QObject *receiver, QTimer *timer, const auto &done) {
+        const auto finish = [mailbox, sender, call = context.data(), done]() {
+            if (mailbox)
+                mailbox->endPeerWait(sender, call);
+            done();
         };
-        const int timeoutMs = timeoutValue.get<int>();
-        if (context->canDefer() && timeoutMs > 0 && !ready()) {
-            context->defer();
-            auto *deadline = new QTimer(context);
-            deadline->setSingleShot(true);
-            const auto complete = [context, read]() {
-                if (context && context->isDeferredPending())
-                    context->completeDeferred(read());
-            };
-            for (const auto &id : QStringList{sender, from}) {
-                if (auto *inbox = mailbox->inboxFor(id)) {
-                    QObject::connect(inbox, &QSocAgentInbox::changed, context, [ready, complete]() {
-                        if (ready())
-                            complete();
-                    });
-                    QObject::connect(inbox, &QObject::destroyed, context, complete);
-                }
-            }
-            QObject::connect(mailbox, &QObject::destroyed, context, complete);
-            QObject::connect(context, &QSocToolCallContext::cancellationRequested, context, complete);
-            QObject::connect(deadline, &QTimer::timeout, context, complete);
-            deadline->start(timeoutMs);
-            return {};
-        }
         for (const auto &id : QStringList{sender, from}) {
             if (auto *inbox = mailbox->inboxFor(id)) {
-                QObject::connect(inbox, &QSocAgentInbox::changed, &loop, [&]() {
+                QObject::connect(inbox, &QSocAgentInbox::changed, receiver, [ready, finish]() {
                     if (ready())
-                        loop.quit();
+                        finish();
                 });
-                QObject::connect(inbox, &QObject::destroyed, &loop, &QEventLoop::quit);
+                QObject::connect(inbox, &QObject::destroyed, receiver, finish);
             }
         }
-        QObject::connect(mailbox, &QObject::destroyed, &loop, &QEventLoop::quit);
-        QObject::connect(
-            context, &QSocToolCallContext::cancellationRequested, &loop, &QEventLoop::quit);
-        QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-        if (!ready() && timeoutMs > 0) {
-            timer.start(timeoutMs);
-            loop.exec();
-        }
+        QObject::connect(mailbox, &QObject::destroyed, receiver, finish);
+        QObject::connect(context, &QSocToolCallContext::cancellationRequested, receiver, finish);
+        QObject::connect(timer, &QTimer::timeout, receiver, finish);
+        timer->setSingleShot(true);
+        timer->start(timeoutMs);
+    };
+    if (context->canDefer()) {
+        context->defer();
+        observeWait(context, new QTimer(context), [context, read]() {
+            if (context && context->isDeferredPending())
+                context->completeDeferred(read());
+        });
+        return {};
     }
+
+    QEventLoop loop;
+    QTimer     timer;
+    observeWait(&loop, &timer, [&loop]() { loop.quit(); });
+    loop.exec();
     return read();
 }
 
