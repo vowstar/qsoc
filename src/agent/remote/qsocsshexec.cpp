@@ -407,9 +407,13 @@ QSocSshExec::Result QSocSshExec::run(
      * force-closes the channel with EOF and CHANNEL_CLOSE and no status while
      * the command keeps running, so trusting the close reported a command that
      * had not finished as a clean exit 0. */
+#if defined(LIBSSH2_VERSION_NUM) && LIBSSH2_VERSION_NUM >= 0x010c00
     if (libssh2_channel_has_exit_status(channel) != 0) {
         result.exitCode = libssh2_channel_get_exit_status(channel);
     }
+#else
+    result.exitCode = libssh2_channel_get_exit_status(channel);
+#endif
     freeChannel(channel);
 
     result.transportDead = m_transportDead;
