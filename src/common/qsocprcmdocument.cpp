@@ -133,7 +133,8 @@ QSocPrcmDocumentResult QSocPrcmDocumentLoader::load(const QStringList &files)
 {
     QSocPrcmDocumentResult result;
     if (files.isEmpty()) {
-        result.diagnostic.append(QSocPrcmDiagnostic{"PRCM_FILE", "Expected at least one input file.", {}});
+        result.diagnostic.append(
+            QSocPrcmDiagnostic{"PRCM_FILE", "Expected at least one input file.", {}});
         return result;
     }
     Merger merger;
@@ -141,8 +142,9 @@ QSocPrcmDocumentResult QSocPrcmDocumentLoader::load(const QStringList &files)
     for (const auto &path : files) {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly)) {
-            result.diagnostic.append(QSocPrcmDiagnostic{
-                "PRCM_FILE", "Cannot read input: " + file.errorString(), {{path, {}, 0, 0}}});
+            result.diagnostic.append(
+                QSocPrcmDiagnostic{
+                    "PRCM_FILE", "Cannot read input: " + file.errorString(), {{path, {}, 0, 0}}});
             return result;
         }
         try {
@@ -165,13 +167,14 @@ QSocPrcmDocumentResult QSocPrcmDocumentLoader::load(const QStringList &files)
             result.diagnostic.append(diagnostic);
             return result;
         } catch (const YAML::Exception &error) {
-            result.diagnostic.append(QSocPrcmDiagnostic{
-                "PRCM_YAML",
-                QString::fromStdString(error.msg),
-                {{path,
-                  {},
-                  error.mark.is_null() ? 0 : error.mark.line + 1,
-                  error.mark.is_null() ? 0 : error.mark.column + 1}}});
+            result.diagnostic.append(
+                QSocPrcmDiagnostic{
+                    "PRCM_YAML",
+                    QString::fromStdString(error.msg),
+                    {{path,
+                      {},
+                      error.mark.is_null() ? 0 : error.mark.line + 1,
+                      error.mark.is_null() ? 0 : error.mark.column + 1}}});
             return result;
         }
     }

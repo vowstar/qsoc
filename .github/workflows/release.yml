@@ -110,6 +110,7 @@ jobs:
           -DCMAKE_PREFIX_PATH=/opt/qt/${{ env.QT_VERSION }}/gcc_64 \
           -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
           -DFETCHCONTENT_SOURCE_DIR_FMT="$PWD/external/fmt" \
+          -DQSOC_PREFER_SYSTEM_LIBS=OFF \
           -DQSOC_USE_BUNDLED_ZLIB=ON \
           -DSLANG_USE_MIMALLOC=OFF \
           -DSLANG_INCLUDE_TESTS=OFF \
@@ -204,6 +205,7 @@ jobs:
       run: >-
         cmake -B build -G Ninja
         -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}
+        -DQSOC_PREFER_SYSTEM_LIBS=OFF
         -DQSOC_USE_BUNDLED_ZLIB=ON
         -DSLANG_USE_MIMALLOC=OFF
         -DENABLE_CLANG_TIDY=OFF
@@ -253,6 +255,7 @@ jobs:
         cmake -B build -G Ninja
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5
         -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }}
+        -DQSOC_PREFER_SYSTEM_LIBS=OFF
         -DQSOC_USE_BUNDLED_ZLIB=ON
         -DSLANG_USE_MIMALLOC=OFF
         -DENABLE_CLANG_TIDY=OFF
