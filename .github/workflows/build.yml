@@ -635,7 +635,7 @@ jobs:
         cache-key-prefix: 'install-qt-action-windows'
 
     - name: Install tools
-      run: choco install ninja pkgconfiglite -y
+      run: choco install ninja pkgconfiglite unzip -y
 
     - name: Install PDF test tools
       run: |
