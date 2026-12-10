@@ -13,6 +13,7 @@
  *            {"id":N,"method":"open",   "params":{...QSocAgentRuntimeOptions,
  *                                                 "single_query":false}}
  *            {"id":N,"method":"turn",   "params":{"input":"..."}}
+ *            {"id":N,"method":"submit", "params":{"input":"..."}}
  *            {"id":N,"method":"command","params":{"input":"..."}}
  *            {"id":N,"method":"abort"}
  *            {"id":N,"method":"status"}

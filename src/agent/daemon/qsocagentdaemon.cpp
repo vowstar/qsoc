@@ -351,7 +351,7 @@ private:
                                      QJsonObject{
                                          {"id", 0},
                                          {"method",
-                                          runtime_->handlesCommand(input) ? "command" : "turn"},
+                                          runtime_->canHandleCommand(input) ? "command" : "turn"},
                                          {"params", QJsonObject{{"input", input}, {"auto", true}}}})
                                      .toJson(QJsonDocument::Compact);
             ++dispatchDepth_;
@@ -642,34 +642,43 @@ private:
             return;
         }
         if (busy_) {
-            if (method == "turn" || method == "queue" || (method == "command" && runtime_)) {
+            if (method == "turn" || method == "queue" || method == "submit"
+                || (method == "command" && runtime_)) {
                 const QString input = params.value("input").toString();
                 if (input.trimmed().isEmpty()) {
                     sendError(id, "input must not be empty");
-                } else if (method != "command" && runtime_ && runtime_->isRunning()) {
-                    if (!runtime_->queueRequest(input)) {
+                } else {
+                    const bool isCommand = method == "command"
+                                           || (method == "submit" && runtime_
+                                               && runtime_->canHandleCommand(input));
+                    if (!isCommand && runtime_ && runtime_->isRunning()) {
+                        if (!runtime_->queueRequest(input)) {
+                            sendError(id, "input queue is full");
+                            return;
+                        }
+                        QSocAgentRuntimeEvent event;
+                        event.kind = QSocAgentRuntimeEvent::Kind::QueuedRequest;
+                        event.text = input;
+                        sendEvent(event);
+                        sendReply(id, {{"queued", true}, {"ok", true}});
+                    } else if (
+                        deferred_.size() < 64
+                        && deferredBytes_ + payload.size() <= QSocIpc::maxPayloadBytes) {
+                        // Maintenance and commands also enter nested event loops.
+                        // Preserve the request until the current operation unwinds.
+                        auto queued = request;
+                        queued.insert("id", 0);
+                        queued.insert(
+                            "method",
+                            method == "command" ? "command"
+                                                : (method == "submit" ? "submit" : "turn"));
+                        const auto encoded = QJsonDocument(queued).toJson(QJsonDocument::Compact);
+                        deferredBytes_ += encoded.size();
+                        deferred_.append(encoded);
+                        sendReply(id, {{"queued", true}, {"ok", true}});
+                    } else
                         sendError(id, "input queue is full");
-                        return;
-                    }
-                    QSocAgentRuntimeEvent event;
-                    event.kind = QSocAgentRuntimeEvent::Kind::QueuedRequest;
-                    event.text = input;
-                    sendEvent(event);
-                    sendReply(id, {{"queued", true}, {"ok", true}});
-                } else if (
-                    deferred_.size() < 64
-                    && deferredBytes_ + payload.size() <= QSocIpc::maxPayloadBytes) {
-                    // Maintenance and commands also enter nested event loops.
-                    // Preserve the request until the current operation unwinds.
-                    auto queued = request;
-                    queued.insert("id", 0);
-                    queued.insert("method", method == "command" ? "command" : "turn");
-                    const auto encoded = QJsonDocument(queued).toJson(QJsonDocument::Compact);
-                    deferredBytes_ += encoded.size();
-                    deferred_.append(encoded);
-                    sendReply(id, {{"queued", true}, {"ok", true}});
-                } else
-                    sendError(id, "input queue is full");
+                }
             } else
                 sendError(id, "session is busy");
             return;
@@ -719,6 +728,28 @@ private:
                 id,
                 method == "recover" ? runtime_->recoverPendingTurn()
                                     : runtime_->runTurn(input, origin));
+            return;
+        }
+
+        if (method == QStringLiteral("submit")) {
+            const QString input = params.value(QStringLiteral("input")).toString();
+            if (input.trimmed().isEmpty()) {
+                sendError(id, QStringLiteral("input must not be empty"));
+                return;
+            }
+            const QString previousSession = runtime_->sessionId();
+            if (runtime_->executeCommand(input, true)) {
+                QJsonObject result;
+                result.insert(QStringLiteral("handled"), true);
+                result.insert(
+                    QStringLiteral("snapshot"), snapshot(previousSession != runtime_->sessionId()));
+                sendReply(id, result);
+                return;
+            }
+            const auto origin = params.value(QStringLiteral("auto")).toBool(false)
+                                    ? QSocAgentRuntime::TurnOrigin::Auto
+                                    : QSocAgentRuntime::TurnOrigin::User;
+            replyTurn(id, runtime_->runTurn(input, origin));
             return;
         }
 
@@ -950,7 +981,8 @@ public:
                         {"protocol", QSocAgentProtocol::version},
                         {"pid", static_cast<double>(QCoreApplication::applicationPid())},
                         {"capabilities",
-                         QJsonArray{"smt", "resources", "agents", "interrupt_confirmation"}}}));
+                         QJsonArray{
+                             "smt", "resources", "agents", "interrupt_confirmation", "submit"}}}));
         });
         QTimer::singleShot(0, this, &QSocAgentSessionProxy::handleClientRead);
     }

@@ -430,6 +430,8 @@ The following commands are available during an interactive session:
   kind: table,
 )
 
+Only inputs that match a built-in command or a user-invocable skill run as slash commands. Unrecognized `/` prefixes such as file paths (`/dev/shm/log`), inputs with leading whitespace, and multi-line inputs starting with `#` or `!` pass through as normal prompts. Single-line `#<fact>` ignores `##` headings and `#!` shebang lines.
+
 === Shell Command Context
 <agent-shell-context>
 

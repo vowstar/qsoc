@@ -208,17 +208,27 @@ QString QSocAgentRuntime::recordShellEscape(
     return {};
 }
 
-bool QSocAgentRuntime::executeCommand(const QString &input)
+bool QSocAgentRuntime::executeCommand(const QString &input, bool echoInput)
 {
-    d->commandStop        = std::stop_source();
-    d->cancelRequested    = false;
-    const QString trimmed = input.trimmed();
-    if (trimmed.isEmpty()) {
+    d->commandStop     = std::stop_source();
+    d->cancelRequested = false;
+    if (input.trimmed().isEmpty()) {
         return false;
     }
 
+    const auto echo = [&]() {
+        if (!echoInput)
+            return;
+        QSocAgentRuntimeEvent event;
+        event.kind = QSocAgentRuntimeEvent::Kind::UserMessage;
+        event.text = input;
+        event.at   = QDateTime::currentDateTimeUtc();
+        emit eventRaised(event);
+    };
+
     /* `!command`: shell escape on the active workspace; `!!` keeps it local. */
-    if (trimmed.startsWith(QLatin1Char('!'))) {
+    if (QSocAgentRuntimeInternal::isShellEscapeInput(input)) {
+        const QString trimmed  = input.trimmed();
         const bool    local    = trimmed.startsWith(QStringLiteral("!!"));
         const QString shellCmd = trimmed.mid(local ? 2 : 1).trimmed();
         if (shellCmd.isEmpty()) {
@@ -229,8 +239,9 @@ bool QSocAgentRuntime::executeCommand(const QString &input)
     }
 
     /* `#fact`: quick memory write. */
-    if (trimmed.startsWith(QLatin1Char('#'))) {
-        const QString fact = trimmed.mid(1).simplified();
+    if (QSocAgentRuntimeInternal::isQuickMemoryInput(input)) {
+        echo();
+        const QString fact = input.trimmed().mid(1).simplified();
         auto         *mm   = d->agent->getMemoryManager();
         if (fact.isEmpty() || mm == nullptr) {
             emitOutput(
@@ -254,13 +265,14 @@ bool QSocAgentRuntime::executeCommand(const QString &input)
         return true;
     }
 
-    if (!trimmed.startsWith(QLatin1Char('/'))) {
+    QString       rest;
+    const QString cmd = QSocAgentRuntimeInternal::extractSlashCommand(input, &rest);
+    if (cmd.isEmpty()) {
         return false;
     }
-
-    const int     spaceIdx = trimmed.indexOf(QLatin1Char(' '));
-    const QString cmd      = (spaceIdx > 0 ? trimmed.left(spaceIdx) : trimmed).toLower();
-    const QString rest     = spaceIdx > 0 ? trimmed.mid(spaceIdx + 1).trimmed() : QString();
+    if (handlesCommand(cmd)) {
+        echo();
+    }
 
     if (cmd == QStringLiteral("/help")) {
         emitOutput(QStringLiteral(
@@ -1235,6 +1247,7 @@ bool QSocAgentRuntime::executeCommand(const QString &input)
     });
     if (skillName.isEmpty())
         return false;
+    echo();
     if (content.isEmpty()) {
         emitOutput("Could not read skill.\n");
         return true;

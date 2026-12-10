@@ -21,12 +21,15 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QProcess>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -99,6 +102,45 @@ public:
         }
         const QByteArray payload = buffer.mid(kHeaderBytes, length);
         m_buffer                 = buffer.mid(kHeaderBytes + length);
+        const QJsonDocument doc  = QJsonDocument::fromJson(payload);
+        if (!doc.isObject()) {
+            m_error = QStringLiteral("malformed frame");
+            return {};
+        }
+        return doc.object();
+    }
+
+    QJsonObject receiveWithEvents(int timeoutMs = 10000)
+    {
+        if (!m_error.isEmpty()) {
+            return {};
+        }
+        QDeadlineTimer deadline(timeoutMs);
+        while (m_buffer.size() < kHeaderBytes) {
+            m_buffer.append(m_socket.readAll());
+            if (m_buffer.size() >= kHeaderBytes) {
+                break;
+            }
+            if (deadline.hasExpired()) {
+                m_error = QStringLiteral("timed out waiting for header");
+                return {};
+            }
+            QTest::qWait(10);
+        }
+        const int length = m_buffer.left(kHeaderBytes).toInt(nullptr, 16);
+        while (m_buffer.size() < kHeaderBytes + length) {
+            m_buffer.append(m_socket.readAll());
+            if (m_buffer.size() >= kHeaderBytes + length) {
+                break;
+            }
+            if (deadline.hasExpired()) {
+                m_error = QStringLiteral("timed out waiting for payload");
+                return {};
+            }
+            QTest::qWait(10);
+        }
+        const QByteArray payload = m_buffer.mid(kHeaderBytes, length);
+        m_buffer                 = m_buffer.mid(kHeaderBytes + length);
         const QJsonDocument doc  = QJsonDocument::fromJson(payload);
         if (!doc.isObject()) {
             m_error = QStringLiteral("malformed frame");
@@ -732,6 +774,249 @@ private slots:
 
         client.send({{"id", 2}, {"method", QStringLiteral("shutdown")}});
         QVERIFY(!client.waitForReply(2).isEmpty());
+        QVERIFY(daemon.waitForFinished(5000));
+    }
+
+    void submitRoutesCommandsAndFallsBackToTurn()
+    {
+        QTcpServer                      server;
+        QList<QByteArray>               capturedBodies;
+        QHash<QTcpSocket *, QByteArray> buffers;
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+            while (server.hasPendingConnections()) {
+                QTcpSocket *socket = server.nextPendingConnection();
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket]() {
+                    buffers[socket].append(socket->readAll());
+                    const int sep = buffers[socket].indexOf("\r\n\r\n");
+                    if (sep < 0)
+                        return;
+                    const QByteArray head = buffers[socket].left(sep);
+                    qint64           len  = 0;
+                    const int        idx  = head.indexOf("Content-Length: ");
+                    if (idx >= 0) {
+                        const int end = head.indexOf("\r\n", idx);
+                        len           = head.mid(idx + 16, end - idx - 16).toLongLong();
+                    }
+                    if (buffers[socket].size() < sep + 4 + len)
+                        return;
+                    const QByteArray reqBody = buffers[socket].mid(sep + 4, len);
+                    buffers[socket].clear();
+                    const bool streaming = reqBody.contains("\"stream\":true")
+                                           || reqBody.contains("\"stream\": true");
+                    if (streaming)
+                        capturedBodies.append(reqBody);
+                    QByteArray response;
+                    if (streaming) {
+                        const QByteArray body
+                            = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\","
+                              "\"choices\":[{\"index\":0,\"delta\":{\"role\":"
+                              "\"assistant\",\"content\":\"PATH_OK\"},"
+                              "\"finish_reason\":null}]}\n\n"
+                              "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\","
+                              "\"choices\":[{\"index\":0,\"delta\":{},"
+                              "\"finish_reason\":\"stop\"}]}\n\n"
+                              "data: [DONE]\n\n";
+                        response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                                   "Content-Length: "
+                                   + QByteArray::number(body.size())
+                                   + "\r\nConnection: close\r\n\r\n" + body;
+                    } else {
+                        const QByteArray body
+                            = R"({"id":"1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})";
+                        response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                   "Content-Length: "
+                                   + QByteArray::number(body.size())
+                                   + "\r\nConnection: close\r\n\r\n" + body;
+                    }
+                    socket->write(response);
+                    socket->flush();
+                    QObject::connect(
+                        socket,
+                        &QTcpSocket::bytesWritten,
+                        socket,
+                        [socket](qint64 written) {
+                            if (socket->bytesToWrite() == 0 && written > 0)
+                                socket->disconnectFromHost();
+                        },
+                        Qt::QueuedConnection);
+                });
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+            }
+        });
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        QTemporaryDir fixture(QDir::tempPath() + QStringLiteral("/agentd_submit_XXXXXX"));
+        QVERIFY(fixture.isValid());
+        const QString project = QDir(fixture.path()).filePath(QStringLiteral("project"));
+        QVERIFY(QDir().mkpath(project));
+        const QString cfgDir = QDir(fixture.path()).filePath(QStringLiteral("config/qsoc"));
+        QVERIFY(QDir().mkpath(cfgDir));
+        QFile cfg(QDir(cfgDir).filePath(QStringLiteral("qsoc.yml")));
+        QVERIFY(cfg.open(QIODevice::WriteOnly | QIODevice::Text));
+        cfg.write(QStringLiteral(
+                      "llm:\n"
+                      "  model: mock\n"
+                      "  models:\n"
+                      "    mock:\n"
+                      "      name: Mock\n"
+                      "      model: mock-model\n"
+                      "      url: http://127.0.0.1:%1/v1/chat/completions\n"
+                      "      key: placeholder\n"
+                      "      timeout: 10000\n"
+                      "      context: 32768\n"
+                      "      max_output_tokens: 1024\n"
+                      "proxy:\n"
+                      "  type: none\n")
+                      .arg(server.serverPort())
+                      .toUtf8());
+        cfg.close();
+
+        const QString socketPath = QDir(fixture.path()).filePath(QStringLiteral("d.sock"));
+        QProcess      daemon;
+        daemon.setProcessEnvironment(isolatedEnvironment(fixture.path()));
+        daemon.start(m_daemonPath, {QStringLiteral("-s"), socketPath});
+        QVERIFY(daemon.waitForStarted(5000));
+        QVERIFY(waitForSocket(socketPath, 5000));
+
+        DaemonClient client(socketPath);
+        QVERIFY(client.connected());
+        const QJsonObject hello = client.receiveWithEvents();
+        QVERIFY(
+            hello.value(QStringLiteral("capabilities")).toArray().contains(QStringLiteral("submit")));
+
+        client.send(
+            {{"id", 1},
+             {"method", QStringLiteral("open")},
+             {"params", QJsonObject{{"project_directory", project}, {"single_query", false}}}});
+        QJsonObject openReply;
+        for (int round = 0; round < 100; ++round) {
+            const QJsonObject frameObj = client.receiveWithEvents();
+            QVERIFY2(!frameObj.isEmpty(), qPrintable(client.error()));
+            if (frameObj.value(QStringLiteral("id")).toInt() == 1) {
+                openReply = frameObj;
+                break;
+            }
+        }
+        QVERIFY(openReply.value(QStringLiteral("result"))
+                    .toObject()
+                    .value(QStringLiteral("ok"))
+                    .toBool());
+
+        /* Known command through submit echoes UserMessage and returns handled=true. */
+        client.send(
+            {{"id", 2},
+             {"method", QStringLiteral("submit")},
+             {"params", QJsonObject{{"input", QStringLiteral("/status")}}}});
+        bool        sawEcho   = false;
+        bool        sawOutput = false;
+        QJsonObject statusReply;
+        for (int round = 0; round < 100; ++round) {
+            const QJsonObject frameObj = client.receiveWithEvents();
+            QVERIFY2(!frameObj.isEmpty(), qPrintable(client.error()));
+            if (frameObj.contains(QStringLiteral("event"))) {
+                const QJsonObject event = frameObj.value(QStringLiteral("event")).toObject();
+                if (event.value(QStringLiteral("kind")).toString() == QStringLiteral("user_message")
+                    && event.value(QStringLiteral("text")).toString() == QStringLiteral("/status"))
+                    sawEcho = true;
+                if (event.value(QStringLiteral("kind")).toString() == QStringLiteral("output")
+                    && event.value(QStringLiteral("text"))
+                           .toString()
+                           .contains(QStringLiteral("Model:")))
+                    sawOutput = true;
+            } else if (frameObj.value(QStringLiteral("id")).toInt() == 2) {
+                statusReply = frameObj;
+                break;
+            }
+        }
+        QVERIFY(sawEcho);
+        QVERIFY(sawOutput);
+        QVERIFY(statusReply.value(QStringLiteral("result"))
+                    .toObject()
+                    .value(QStringLiteral("handled"))
+                    .toBool());
+        QCOMPARE(capturedBodies.size(), 0);
+
+        const auto waitForTurnResult = [&](QJsonObject *outReply,
+                                           QString     *seenUserMessage = nullptr) {
+            for (int round = 0; round < 300; ++round) {
+                const QJsonObject frameObj = client.receiveWithEvents();
+                if (frameObj.isEmpty())
+                    return false;
+                if (frameObj.contains(QStringLiteral("event"))) {
+                    const QJsonObject event = frameObj.value(QStringLiteral("event")).toObject();
+                    if (seenUserMessage != nullptr
+                        && event.value(QStringLiteral("kind")).toString()
+                               == QStringLiteral("user_message")) {
+                        *seenUserMessage = event.value(QStringLiteral("text")).toString();
+                    }
+                    continue;
+                }
+                const QJsonObject res = frameObj.value(QStringLiteral("result")).toObject();
+                if (res.contains(QStringLiteral("final_text"))) {
+                    *outReply = frameObj;
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        const auto hasCapturedSince = [&](int startIndex, const QByteArray &needle) {
+            for (int i = startIndex; i < capturedBodies.size(); ++i) {
+                if (capturedBodies.at(i).contains(needle))
+                    return true;
+            }
+            return false;
+        };
+
+        /* POSIX path starting with `/` falls through to a normal LLM turn. */
+        const QString pathPrompt = QStringLiteral("/dev/shm/xxxx check this path");
+        client.send(
+            {{"id", 3},
+             {"method", QStringLiteral("submit")},
+             {"params", QJsonObject{{"input", pathPrompt}}}});
+        QString     seenPathMessage;
+        QJsonObject turnReply;
+        QVERIFY2(waitForTurnResult(&turnReply, &seenPathMessage), qPrintable(client.error()));
+        QCOMPARE(seenPathMessage, pathPrompt);
+        const QJsonObject turnResult = turnReply.value(QStringLiteral("result")).toObject();
+        QVERIFY(!turnResult.contains(QStringLiteral("handled")));
+        QCOMPARE(turnResult.value(QStringLiteral("final_text")).toString(), QStringLiteral("PATH_OK"));
+        QVERIFY(hasCapturedSince(0, "/dev/shm/xxxx check this path"));
+
+        /* Unknown single-token slash input also falls through to a normal turn. */
+        const int beforeUnknown = capturedBodies.size();
+        client.send(
+            {{"id", 4},
+             {"method", QStringLiteral("submit")},
+             {"params", QJsonObject{{"input", QStringLiteral("/notacommand")}}}});
+        QJsonObject unknownReply;
+        QVERIFY2(waitForTurnResult(&unknownReply), qPrintable(client.error()));
+        QCOMPARE(
+            unknownReply.value(QStringLiteral("result"))
+                .toObject()
+                .value(QStringLiteral("final_text"))
+                .toString(),
+            QStringLiteral("PATH_OK"));
+        QVERIFY(hasCapturedSince(beforeUnknown, "/notacommand"));
+
+        /* Leading whitespace escapes even a known slash command. */
+        const int beforeEscaped = capturedBodies.size();
+        client.send(
+            {{"id", 5},
+             {"method", QStringLiteral("submit")},
+             {"params", QJsonObject{{"input", QStringLiteral(" /status")}}}});
+        QJsonObject escapedReply;
+        QVERIFY2(waitForTurnResult(&escapedReply), qPrintable(client.error()));
+        QCOMPARE(
+            escapedReply.value(QStringLiteral("result"))
+                .toObject()
+                .value(QStringLiteral("final_text"))
+                .toString(),
+            QStringLiteral("PATH_OK"));
+        QVERIFY(hasCapturedSince(beforeEscaped, " /status"));
+
+        client.send({{"id", 6}, {"method", QStringLiteral("shutdown")}});
+        QVERIFY(!client.waitForReply(6).isEmpty());
         QVERIFY(daemon.waitForFinished(5000));
     }
 

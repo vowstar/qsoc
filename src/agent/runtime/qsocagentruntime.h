@@ -381,24 +381,29 @@ public:
     /* Slash-command execution on the runtime side. */
 
     /**
-     * @brief Whether the runtime handles this input itself.
-     * @details True for the built-in slash commands and `!`/`#` prefixes
-     *          that need infrastructure access. Frontends call this before
-     *          runTurn() and route the input here when it returns true.
+     * @brief Whether the runtime handles this input with a built-in command.
+     * @details True for the built-in slash commands and single-line `!`/`#`
+     *          prefixes without leading whitespace.
      */
     [[nodiscard]] static bool handlesCommand(const QString &input);
 
     /**
-     * @brief Execute one runtime-owned command.
+     * @brief Whether this runtime handles @p input as a built-in command or skill.
+     */
+    [[nodiscard]] bool canHandleCommand(const QString &input) const;
+
+    /**
+     * @brief Execute one runtime-owned command or user-invocable skill.
      * @details The command's user-visible output is delivered as
      *          Output events on @ref eventRaised (the frontend prints
      *          them); interactive steps (menus, editors, path pickers)
      *          are delegated to the installed handlers.
      * @param input The raw input line ("/compact", "!make", "#fact", ...).
+     * @param echoInput Emit a UserMessage event for matched `/` and `#` commands.
      * @retval true The command was consumed.
-     * @retval false The command was not recognised; treat as user text.
+     * @retval false The input was not a recognized command; treat as user text.
      */
-    bool        executeCommand(const QString &input);
+    bool        executeCommand(const QString &input, bool echoInput = false);
     QStringList availableCommands() const;
 
     /* ------------------------------------------------------------------ */

@@ -55,6 +55,32 @@
 
 using json = nlohmann::json;
 
+namespace {
+
+bool isKnownClientCommand(const QString &input, const QStringList &commandNames)
+{
+    if (input.isEmpty() || input.at(0).isSpace())
+        return false;
+    const bool singleLine = !input.contains(QLatin1Char('\n'))
+                            && !input.contains(QLatin1Char('\r'));
+    if (input.at(0) == QLatin1Char('!'))
+        return singleLine;
+    if (input.at(0) == QLatin1Char('#'))
+        return singleLine && !input.startsWith(QStringLiteral("##"))
+               && !input.startsWith(QStringLiteral("#!"));
+    if (input.at(0) != QLatin1Char('/'))
+        return false;
+    qsizetype split = 0;
+    while (split < input.size() && !input.at(split).isSpace())
+        ++split;
+    const QString cmd = input.left(split);
+    if (cmd.size() <= 1 || cmd.indexOf(QLatin1Char('/'), 1) >= 0)
+        return false;
+    return commandNames.contains(cmd, Qt::CaseInsensitive);
+}
+
+} // namespace
+
 /* ---------------------------------------------------------------------- */
 /* The TUI client loop. */
 
@@ -636,7 +662,8 @@ bool QSocCliWorker::runAgentClientLoop(
         const bool    effortCompletion
             = prefix.startsWith(QStringLiteral("/effort "), Qt::CaseInsensitive);
         if (effortCompletion
-            || (prefix.startsWith('/') && !prefix.contains(QRegularExpression("\\s")))) {
+            || (prefix.startsWith('/') && prefix.indexOf(QLatin1Char('/'), 1) < 0
+                && !prefix.contains(QRegularExpression("\\s")))) {
             fileCompletion  = false;
             completionStart = 0;
             QStringList matches;
@@ -707,12 +734,14 @@ bool QSocCliWorker::runAgentClientLoop(
         const QString trimmed = text.trimmed();
         if (trimmed.isEmpty())
             return;
-        if (trimmed == "/exit" || trimmed == "/quit" || trimmed == "exit" || trimmed == "quit") {
+        const bool leadingSpace = !text.isEmpty() && text.at(0).isSpace();
+        if ((!leadingSpace && (trimmed == "/exit" || trimmed == "/quit")) || trimmed == "exit"
+            || trimmed == "quit") {
             closing = true;
             mainLoop.quit();
             return;
         }
-        if (trimmed == "/figures") {
+        if (!leadingSpace && trimmed == "/figures") {
             hideCompletion();
             compositor.dismissTopBanner();
             const auto figures = compositor.contentView().figures();
@@ -738,7 +767,7 @@ bool QSocCliWorker::runAgentClientLoop(
             return;
         }
         static const QRegularExpression resourceCommand(QStringLiteral(R"(^/resources(?:\s|$))"));
-        if (resourceCommand.match(trimmed).hasMatch()) {
+        if (!leadingSpace && resourceCommand.match(trimmed).hasMatch()) {
             hideCompletion();
             compositor.dismissTopBanner();
             if (trimmed != "/resources")
@@ -766,23 +795,27 @@ bool QSocCliWorker::runAgentClientLoop(
             options.sshTarget.isEmpty() ? "local" : options.sshTarget);
         historyPosition = history.size();
         compositor.dismissTopBanner();
-        const bool command = trimmed.startsWith('/') || trimmed.startsWith('!')
-                             || trimmed.startsWith('#');
+        const QString expanded = inputHistory.expand(text);
+        const bool    command  = isKnownClientCommand(expanded, commandNames);
         if (focus.active() && !command) {
-            statusBarWidget.setStatus(focus.send(inputHistory.expand(text)));
+            statusBarWidget.setStatus(focus.send(expanded));
             compositor.render();
             return;
         }
-        /* A prompt or `!` line echoes when the runtime takes it. */
-        if (command && !trimmed.startsWith('!')) {
-            QSocAgentRuntimeEvent echo;
-            echo.kind = QSocAgentRuntimeEvent::Kind::UserMessage;
-            echo.text = text;
-            renderer.apply(echo);
-        }
         statusBarWidget.setStatus(running ? "Queued" : "Reasoning");
         statusBarWidget.startTimers();
-        send(command ? "command" : "turn", {{"input", inputHistory.expand(text)}});
+        if (client.hasCapability("submit")) {
+            send("submit", {{"input", expanded}});
+        } else {
+            /* Legacy daemon fallback: echo recognized `/` or `#` commands locally. */
+            if (command && !expanded.startsWith(QLatin1Char('!'))) {
+                QSocAgentRuntimeEvent echo;
+                echo.kind = QSocAgentRuntimeEvent::Kind::UserMessage;
+                echo.text = text;
+                renderer.apply(echo);
+            }
+            send(command ? "command" : "turn", {{"input", expanded}});
+        }
         running = true;
         compositor.render();
     });

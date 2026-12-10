@@ -220,15 +220,43 @@ const QStringList kRuntimeCommands = {
 
 bool isRuntimeCommand(const QString &cmd)
 {
-    for (const QString &name : kRuntimeCommands) {
-        if (cmd == name || cmd.startsWith(name + QLatin1Char(' '))) {
-            return true;
-        }
-    }
-    return false;
+    return kRuntimeCommands.contains(cmd);
 }
 
 } // namespace
+
+bool QSocAgentRuntimeInternal::isShellEscapeInput(const QString &input)
+{
+    if (input.isEmpty() || input.at(0) != QLatin1Char('!'))
+        return false;
+    return !input.contains(QLatin1Char('\n')) && !input.contains(QLatin1Char('\r'));
+}
+
+bool QSocAgentRuntimeInternal::isQuickMemoryInput(const QString &input)
+{
+    if (input.isEmpty() || input.at(0) != QLatin1Char('#'))
+        return false;
+    if (input.startsWith(QStringLiteral("##")) || input.startsWith(QStringLiteral("#!")))
+        return false;
+    return !input.contains(QLatin1Char('\n')) && !input.contains(QLatin1Char('\r'));
+}
+
+QString QSocAgentRuntimeInternal::extractSlashCommand(const QString &input, QString *rest)
+{
+    if (rest != nullptr)
+        rest->clear();
+    if (input.isEmpty() || input.at(0) != QLatin1Char('/'))
+        return {};
+    qsizetype split = 0;
+    while (split < input.size() && !input.at(split).isSpace())
+        ++split;
+    const QString cmd = input.left(split).toLower();
+    if (cmd.size() <= 1 || cmd.indexOf(QLatin1Char('/'), 1) >= 0)
+        return {};
+    if (rest != nullptr && split < input.size())
+        *rest = input.mid(split + 1).trimmed();
+    return cmd;
+}
 
 /* Helpers + Private live in qsocagentruntime_p.h. */
 
@@ -2250,16 +2278,31 @@ QStringList QSocAgentRuntime::availableCommands() const
 
 bool QSocAgentRuntime::handlesCommand(const QString &input)
 {
-    const QString trimmed = input.trimmed();
-    if (trimmed.startsWith(QLatin1Char('!')) || trimmed.startsWith(QLatin1Char('#'))) {
+    if (QSocAgentRuntimeInternal::isShellEscapeInput(input)
+        || QSocAgentRuntimeInternal::isQuickMemoryInput(input)) {
         return true;
     }
-    if (!trimmed.startsWith(QLatin1Char('/'))) {
+    const QString cmd = QSocAgentRuntimeInternal::extractSlashCommand(input);
+    return !cmd.isEmpty() && isRuntimeCommand(cmd);
+}
+
+bool QSocAgentRuntime::canHandleCommand(const QString &input) const
+{
+    if (handlesCommand(input))
+        return true;
+    const QString cmd = QSocAgentRuntimeInternal::extractSlashCommand(input);
+    if (cmd.isEmpty())
         return false;
-    }
-    const int     spaceIdx = trimmed.indexOf(QLatin1Char(' '));
-    const QString cmd      = spaceIdx > 0 ? trimmed.left(spaceIdx) : trimmed;
-    return isRuntimeCommand(cmd.toLower());
+    bool found = false;
+    d->withSkills([&](const QSocToolSkillFind &finder) {
+        for (const auto &skill : finder.scanAllSkills()) {
+            if (skill.userInvocable && cmd == QLatin1Char('/') + skill.name.toLower()) {
+                found = true;
+                return;
+            }
+        }
+    });
+    return found;
 }
 
 void QSocAgentRuntime::emitOutput(const QString &text, int style)

@@ -267,13 +267,27 @@ private slots:
         QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("/compact")));
         QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("/status")));
         QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("/status extra")));
+        QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("/status\textra")));
+        QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("/btw\nquestion")));
         QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("!ls -la")));
+        QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("!!ls -la")));
         QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("#remember this")));
         QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("/loop list")));
         QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("/help")));
         QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("/model")));
         QVERIFY(QSocAgentRuntime::handlesCommand(QStringLiteral("/effort")));
         QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("/exit")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("/dev/shm/xxxx")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("/nosuchcommand")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("/")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("// comment")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral(" /status")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral(" !ls -la")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral(" #remember this")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("## Markdown heading")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("#!/bin/bash")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("# Title\nbody")));
+        QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("!first\nsecond")));
         QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("hello world")));
         QVERIFY(!QSocAgentRuntime::handlesCommand(QStringLiteral("")));
     }
@@ -463,10 +477,52 @@ private slots:
         }
         QVERIFY(sawOutput);
 
-        /* Unknown slash commands are refused (returns false) so the
-         * frontend can tell the user instead of shipping a typo to the LLM. */
+        /* Unrecognized slash inputs, POSIX paths, leading-whitespace lines,
+         * and multi-line #/! inputs return false so callers fall through to a
+         * normal turn without echoing or printing an error. */
         events.clear();
-        QVERIFY(!runtime.executeCommand(QStringLiteral("/nosuchcommand")));
+        QVERIFY(!runtime.executeCommand(QStringLiteral("/nosuchcommand"), true));
+        QVERIFY(!runtime.executeCommand(QStringLiteral("/dev/shm/xxxx"), true));
+        QVERIFY(!runtime.executeCommand(QStringLiteral(" /status"), true));
+        QVERIFY(!runtime.executeCommand(QStringLiteral("## Heading"), true));
+        QVERIFY(!runtime.executeCommand(QStringLiteral("#!/bin/sh"), true));
+        QVERIFY(!runtime.executeCommand(QStringLiteral("# Title\nbody"), true));
+        QVERIFY(!runtime.executeCommand(QStringLiteral("!line1\nline2"), true));
+        QVERIFY(events.isEmpty());
+
+        /* With echoInput enabled, matched slash commands emit UserMessage before
+         * command Output. */
+        events.clear();
+        QVERIFY(runtime.executeCommand(QStringLiteral("/status"), true));
+        QVERIFY(events.size() >= 2);
+        const auto firstEvent = events.first().first().value<QSocAgentRuntimeEvent>();
+        QCOMPARE(firstEvent.kind, QSocAgentRuntimeEvent::Kind::UserMessage);
+        QCOMPARE(firstEvent.text, QStringLiteral("/status"));
+
+        /* User-invocable skills are recognized by canHandleCommand and executed,
+         * while paths with extra slashes are skipped. */
+        const QString skillDir = QDir(project).filePath(
+            QStringLiteral(".qsoc/skills/my-probe-skill"));
+        QVERIFY(QDir().mkpath(skillDir));
+        QFile skillFile(QDir(skillDir).filePath(QStringLiteral("SKILL.md")));
+        QVERIFY(skillFile.open(QIODevice::WriteOnly | QIODevice::Text));
+        skillFile.write(
+            "---\nname: my-probe-skill\ndescription: probe\n---\n# Skill Heading\nDo the thing.\n");
+        skillFile.close();
+        QVERIFY(runtime.canHandleCommand(QStringLiteral("/my-probe-skill")));
+        QVERIFY(runtime.canHandleCommand(QStringLiteral("/my-probe-skill arg1")));
+        QVERIFY(!runtime.canHandleCommand(QStringLiteral("/my-probe-skill/subpath")));
+        QVERIFY(!runtime.canHandleCommand(QStringLiteral(" /my-probe-skill")));
+        events.clear();
+        QVERIFY(runtime.executeCommand(QStringLiteral("/my-probe-skill arg1"), true));
+        QVERIFY(!events.isEmpty());
+        QCOMPARE(
+            events.first().first().value<QSocAgentRuntimeEvent>().kind,
+            QSocAgentRuntimeEvent::Kind::UserMessage);
+        const QStringList autoInputs = runtime.takePendingAutoInputs();
+        QCOMPARE(autoInputs.size(), 1);
+        /* Multi-line skill body starting with `#` must not be hijacked as a `#fact` command. */
+        QVERIFY(!runtime.canHandleCommand(autoInputs.first()));
     }
 
     void cacheDiagnosticsStayOutOfHistory()

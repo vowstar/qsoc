@@ -97,6 +97,19 @@ QString runLocalShellEscape(
     std::stop_token     stop,
     std::optional<int> *exitCode = nullptr);
 
+/** Whether @p input is a single-line `!`/`!!` shell escape without leading whitespace. */
+bool isShellEscapeInput(const QString &input);
+
+/** Whether @p input is a single-line `#<fact>` quick-memory command without leading whitespace. */
+bool isQuickMemoryInput(const QString &input);
+
+/**
+ * @brief Extract a lower-cased `/<name>` command token without leading whitespace.
+ * @details Returns empty when @p input has leading whitespace, does not start with `/`,
+ *          is a bare `/`, or contains a second `/` inside the first token (such as a path).
+ */
+QString extractSlashCommand(const QString &input, QString *rest = nullptr);
+
 } // namespace QSocAgentRuntimeInternal
 
 using QSocAgentRuntimeInternal::json;
