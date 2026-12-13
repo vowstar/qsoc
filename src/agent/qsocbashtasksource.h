@@ -6,8 +6,10 @@
 
 #include "common/qsoctasksource.h"
 
+#include <QHash>
 #include <QPointer>
 
+class QSocAgent;
 class QSocTaskEventQueue;
 class QSocToolShellBash;
 
@@ -38,7 +40,10 @@ public:
     void setTaskEventQueue(QSocTaskEventQueue *queue);
 
 private:
-    void settle(int processId);
+    void                            settle(int processId);
+    void                            reportStall(int processId);
+    void                            clearStall(int processId);
+    QHash<int, QPointer<QSocAgent>> stalledOwners_;
 
     QSocToolShellBash           *bashTool_ = nullptr;
     QPointer<QSocTaskEventQueue> eventQueue_;

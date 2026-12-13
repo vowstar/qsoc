@@ -623,10 +623,11 @@ void QSocAgentRuntime::assembleInfrastructure(const QSocAgentRuntimeOptions &opt
 
 bool QSocAgentRuntime::applyOptionsToConfig(const QSocAgentRuntimeOptions &options)
 {
-    /* Config-file values first (identical key set to the old CLI path). */
     QSocAgentConfig config;
     if (d->socConfig) {
-        const QString tempStr = d->socConfig->getValue("agent.temperature");
+        config.autoStatusCheck = d->socConfig->getValue("agent.auto_status_check", "true")
+                                 != "false";
+        const QString tempStr  = d->socConfig->getValue("agent.temperature");
         if (!tempStr.isEmpty()) {
             config.temperature = tempStr.toDouble();
         }
@@ -1234,6 +1235,9 @@ void QSocAgentRuntime::wireAgentCallbacks()
             event.at           = QDateTime::currentDateTimeUtc();
             emit eventRaised(event);
         });
+    connect(d->agent, &QSocAgent::summarizing, this, [this](bool active) {
+        emitStatus(active ? QStringLiteral("Compacting") : QStringLiteral("Reasoning"));
+    });
     connect(d->agent, &QSocAgent::stuckDetected, this, [this](int, int silentSeconds) {
         QSocAgentRuntimeEvent event;
         event.kind           = QSocAgentRuntimeEvent::Kind::Stuck;

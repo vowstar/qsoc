@@ -757,6 +757,7 @@ private slots:
         QSocAgentRuntime runtime(options);
         QVERIFY(runtime.openSession());
         QVERIFY(!runtime.agent()->getConfig().shellCommandContext);
+        QVERIFY(runtime.agent()->getConfig().autoStatusCheck);
 
         QSignalSpy events(&runtime, &QSocAgentRuntime::eventRaised);
         const auto before = runtime.messages();
@@ -820,6 +821,49 @@ private slots:
         QVERIFY2(second.switchProject(c, &error), qPrintable(error));
         QCOMPARE(first.taskRegistry()->activeCount(), 1);
         QVERIFY(first.taskRegistry()->killTask(row.sourceTag, row.row.id));
+    }
+
+    void backgroundPromptIsWithdrawnOnProgress()
+    {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        QSocAgentRuntimeOptions options;
+        options.projectDirectory = fixture.path();
+        QSocAgentRuntime runtime(options);
+        QVERIFY(runtime.openSession());
+        auto *shell = dynamic_cast<QSocToolShellBash *>(runtime.toolRegistry()->getTool("bash"));
+        QVERIFY(shell);
+        runtime.toolRegistry()
+            ->executeTool("bash", {{"command", "sleep 30"}, {"background", true}}, runtime.agent());
+        const auto jobs = QSocToolShellBash::snapshotActive(shell);
+        QCOMPARE(jobs.size(), 1);
+        const auto job = jobs.first();
+        QCOMPARE(job.scope.data(), runtime.agent());
+        QFile log(job.outputPath);
+        QVERIFY(log.open(QIODevice::Append));
+        QVERIFY(log.write("Continue (y/n)?") > 0);
+        QVERIFY(log.flush());
+        const auto sample = [&](qint64 now) {
+            QVERIFY(
+                QMetaObject::invokeMethod(
+                    shell, "tickWatchdog", Qt::DirectConnection, Q_ARG(qint64, now)));
+        };
+        sample(1000);
+        sample(46000);
+        sample(48000);
+        sample(50000);
+        sample(52000);
+        const QString key = QStringLiteral("bg/%1").arg(job.id);
+        QVERIFY(runtime.agent()->hasQueuedNotification(key));
+        QCOMPARE(runtime.agent()->pendingNotificationCount(), 1);
+        QVERIFY(runtime.agent()->queueTaskNotification("Other event", "other"));
+        QVERIFY(log.write("\nworking\n") > 0);
+        QVERIFY(log.flush());
+        sample(54000);
+        QVERIFY(!runtime.agent()->hasQueuedNotification(key));
+        QVERIFY(runtime.agent()->hasQueuedNotification("other"));
+        log.close();
+        QVERIFY(QSocToolShellBash::killActive(job.id));
     }
 
     void projectSwitchDropsQueuedNotifications()
@@ -919,12 +963,13 @@ private slots:
             "      url: http://127.0.0.1:9/v1/messages\n"
             "      effort: off\n"
             "      effort_levels: [off, low]\n"
-            "agent: {effort: high, task_estimates: false}\n");
+            "agent: {effort: high, task_estimates: false, auto_status_check: false}\n");
         file.close();
         QSocAgentRuntimeOptions options;
         options.projectDirectory = fixture.path();
         QSocAgentRuntime runtime(options);
         QVERIFY(runtime.lastError().isEmpty());
+        QVERIFY(!runtime.agent()->getConfig().autoStatusCheck);
         QCOMPARE(runtime.currentModelName(), QStringLiteral("Model A"));
         QCOMPARE(runtime.effortLevel(), QStringLiteral("max"));
         QStringList shown, hints;

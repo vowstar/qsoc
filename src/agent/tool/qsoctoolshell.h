@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <memory>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QMap>
 #include <QPointer>
@@ -63,11 +64,11 @@ struct QSocBashProcessInfo
     qint64                          maxOutputBytes  = 0; /* 0 means "use default cap" */
     /* Watchdog state. lastKnownSize/lastSizeChangeAt feed both the
      * output-size kill rule and the no-progress stuck detector. */
-    qint64  lastKnownSize    = 0;
+    qint64  lastKnownSize    = -1;
     qint64  lastSizeChangeAt = 0;
-    QString killReason;            /* set by watchdog when it kills the process */
-    QString stuckReason;           /* set when stuck detector first matches */
-    bool    stuckNotified = false; /* one-shot signal latch */
+    int     quietChecks      = 0;
+    QString killReason;  /* set by watchdog when it kills the process */
+    QString stuckReason; /* set when stuck detector first matches */
     /* Cleanup waits until the blocking bash_manage call returns. */
     int  activeWaiters  = 0;
     bool removeWhenIdle = false;
@@ -159,10 +160,10 @@ signals:
      * @brief Fired once when a background process appears stuck.
      * @details "Stuck" means the capture file size has not grown for the
      *          stuck-window AND the tail of the file looks like an
-     *          interactive prompt (y/n, password, "press enter"). Latched
-     *          per process so the REPL gets one notification, not a flood.
+     *          interactive prompt (y/n, password, "press enter").
      */
     void processStuckDetected(int processId, const QString &reason, const QString &tailHint);
+    void processProgressResumed(int processId);
 
 private:
     std::function<QString()> workingDirectoryProvider;
@@ -188,12 +189,13 @@ private:
     static void pollTrackedStop(int processId, const QPointer<QProcess> &expectedProcess);
     void        notifyBackgroundFinished(int processId, int exitCode, const QString &command);
 
-    QTimer *watchdogTimer_ = nullptr;
+    QTimer       *watchdogTimer_ = nullptr;
+    QElapsedTimer watchdogClock_;
 
     friend class QSocToolBashManage;
 
 private slots:
-    void tickWatchdog();
+    void tickWatchdog(qint64 now);
 };
 
 /**

@@ -515,6 +515,9 @@ int QSocAgent::performCompaction(bool force, bool manual)
     QString    fallbackReason;
     const bool overflow = force && !manual;
     if (summarize) {
+        if (!force && run && !run->summaryRetry.hasExpired()
+            && !requestExceeds(request, capacityLimit))
+            return 0;
         const auto summary = summarizeHistory(
             source, candidate.candidateMessages, &recentTail, overflow ? &fallbackReason : nullptr);
         if (!current()) {
@@ -898,6 +901,12 @@ std::optional<json> QSocAgent::summarizeHistory(
         summaryRequest.effort   = effort;
         summaryRequest.counter  = QSocRequestUsage::counterFor(endpoint->tokenizer);
         if (oldContent && QSocRequestUsage::estimateRequest(summaryRequest) <= inputBudget) {
+            const bool streaming = run && run->mode == RunMode::Streaming;
+            if (streaming) {
+                emit summarizing(true);
+                if (stopped() || compactLlm.isNull())
+                    return std::nullopt;
+            }
             const auto generation = summaryRequestUsage_.begin(std::move(summaryRequest));
             ++summaryAttempts_;
             const std::stop_token stopToken = run ? run->stopSource.get_token() : maintenance;
@@ -908,6 +917,11 @@ std::optional<json> QSocAgent::summarizeHistory(
             }
             summaryRequestUsage_.complete(generation, response.value("usage", json::object()));
             summaryRequestUsage_.invalidateAnchor();
+            if (streaming && !stopped()) {
+                emit summarizing(false);
+                if (stopped())
+                    return std::nullopt;
+            }
             const auto choices         = response.find("choices");
             const bool hasFinishReason = choices != response.end() && choices->is_array()
                                          && !choices->empty() && choices->front().is_object()
@@ -935,6 +949,8 @@ std::optional<json> QSocAgent::summarizeHistory(
                 llmSuccess = true;
             }
             if (!llmSuccess && !fallbackReason) {
+                if (run)
+                    run->summaryRetry.setRemainingTime(5 * 60 * 1000);
                 lastCompactionStatus_ = CompactionStatus::Failed;
                 return std::nullopt;
             }

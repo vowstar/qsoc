@@ -19,14 +19,18 @@ QSocBashTaskSource::QSocBashTaskSource(QSocToolShellBash *bashTool, QObject *par
             &QSocToolShellBash::backgroundProcessFinished,
             this,
             [this](int processId, int, const QString &) {
+                clearStall(processId);
                 settle(processId);
                 emit tasksChanged();
             });
-        connect(
-            bashTool_,
-            &QSocToolShellBash::processStuckDetected,
-            this,
-            [this](int, const QString &, const QString &) { emit tasksChanged(); });
+        connect(bashTool_, &QSocToolShellBash::processStuckDetected, this, [this](int id) {
+            reportStall(id);
+            emit tasksChanged();
+        });
+        connect(bashTool_, &QSocToolShellBash::processProgressResumed, this, [this](int id) {
+            clearStall(id);
+            emit tasksChanged();
+        });
     }
 }
 
@@ -50,6 +54,37 @@ QString ownerOf(QObject *scope)
 }
 
 } // namespace
+
+void QSocBashTaskSource::reportStall(int processId)
+{
+    if (!eventQueue_ || stalledOwners_.contains(processId))
+        return;
+    for (const auto &snap : QSocToolShellBash::snapshotActive(bashTool_)) {
+        if (snap.id != processId || !snap.isRunning || !snap.isStuck || snap.stopRequested)
+            continue;
+        auto *agent = qobject_cast<QSocAgent *>(snap.scope.data());
+        if (!agent || !agent->getConfig().autoStatusCheck)
+            return;
+        stalledOwners_.insert(processId, agent);
+        QSocTaskEvent event;
+        event.sourceTag   = sourceTag();
+        event.taskId      = QString::number(processId);
+        event.agentId     = agent->agentIdentity();
+        event.kind        = QStringLiteral("task_notification");
+        event.status      = QStringLiteral("stuck");
+        event.description = QStringLiteral(
+            "Background command may be waiting for input. Check its current status with "
+            "bash_manage before acting.");
+        eventQueue_->enqueue(event);
+        return;
+    }
+}
+
+void QSocBashTaskSource::clearStall(int processId)
+{
+    if (auto owner = stalledOwners_.take(processId))
+        owner->withdrawTaskNotification(sourceTag() + QLatin1Char('/') + QString::number(processId));
+}
 
 void QSocBashTaskSource::settle(int processId)
 {

@@ -26,6 +26,7 @@ class QSocAgentMailbox;
 #include <optional>
 #include <stop_token>
 #include <utility>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QList>
 #include <QMutex>
@@ -202,6 +203,7 @@ public:
      * @return True when queued; false after a hard stop until the next run
      */
     bool queueTaskNotification(const QString &notification, const QString &key = {});
+    void withdrawTaskNotification(const QString &key);
 
     /** The model's view of a long text and the artifact holding all of it. */
     struct BoundedText
@@ -826,6 +828,7 @@ signals:
      * @param afterTokens Token count after compaction
      */
     void compacting(int layer, int beforeTokens, int afterTokens);
+    void summarizing(bool active);
 
     /**
      * @brief Signal emitted when overflow recovery committed a mechanical
@@ -879,8 +882,10 @@ private:
         quint64                             requestGeneration = 0;
         QSocRequestSnapshot                 requestSnapshot;
         StreamRecovery                      recovery;
+        QDeadlineTimer                      summaryRetry;
         int                                 transportRetries = 0;
         bool                                responseTextSeen = false;
+        qint64                              responseTokens   = 0;
         RunMode                             mode             = RunMode::Synchronous;
         std::atomic<StopMode>               stop{StopMode::None};
         std::stop_source                    stopSource;

@@ -14,6 +14,10 @@
 
 #include <optional>
 
+#ifdef Q_OS_LINUX
+#include <sys/syscall.h>
+#endif
+
 #ifdef Q_OS_UNIX
 #include <cerrno>
 #include <signal.h>
@@ -85,6 +89,77 @@ class Test : public QObject
 
 private slots:
     void cleanup() { QSocToolShellBash::killAllActive(); }
+
+    void stopSeparateSession_data()
+    {
+        QTest::addColumn<QString>("operation");
+        for (const auto *op : {"abort", "kill", "terminate"})
+            QTest::newRow(op) << QString::fromLatin1(op);
+    }
+
+    void stopSeparateSession()
+    {
+#if defined(Q_OS_LINUX) && defined(SYS_pidfd_open) && defined(SYS_pidfd_send_signal)
+        QFETCH(QString, operation);
+        if (QStandardPaths::findExecutable("setsid").isEmpty()
+            || !QFileInfo::exists("/proc/thread-self/children"))
+            QSKIP("Requires setsid and procfs children");
+        const int probe = static_cast<int>(::syscall(SYS_pidfd_open, ::getpid(), 0));
+        if (probe < 0)
+            QSKIP("Kernel does not support process descriptors");
+        ::close(probe);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        QSocToolShellBash  bash;
+        QSocToolBashManage manage;
+        QProcess           sibling;
+        sibling.start("sleep", {"30"});
+        QVERIFY(sibling.waitForStarted());
+        const auto stopSibling = qScopeGuard([&]() {
+            sibling.kill();
+            sibling.waitForFinished();
+        });
+        QFile      marker(directory.filePath("ready"));
+        const auto ready = [&]() { return marker.size() > 0; };
+        QTimer     cancel;
+        connect(&cancel, &QTimer::timeout, &bash, [&]() {
+            if (ready())
+                bash.abort();
+        });
+        const bool foreground = operation == "abort";
+        if (foreground)
+            cancel.start(10);
+        const auto reply = bash.execute(
+            {{"command", "setsid sh -c 'trap \"\" TERM; echo $$ > ready; exec sleep 20' & wait"},
+             {"working_directory", directory.path().toStdString()},
+             {"background", !foreground},
+             {"timeout", 3000}});
+        cancel.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(ready(), 1000);
+        QVERIFY(marker.open(QIODevice::ReadOnly));
+        const auto pid = marker.readAll().trimmed().toLongLong();
+        QVERIFY(pid > 1);
+        const auto cleanupChild = qScopeGuard([pid]() {
+            if (processExists(pid))
+                ::kill(static_cast<pid_t>(pid), SIGKILL);
+        });
+        if (foreground) {
+            QCOMPARE(reply, QStringLiteral("Command aborted."));
+        } else {
+            const int id = backgroundProcessId(reply);
+            QVERIFY(id > 0);
+            const auto stopped = manage.execute(
+                {{"action", operation.toStdString()},
+                 { "process_id",
+                   id }});
+            QVERIFY2(stopped.contains("killed"), qPrintable(stopped));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!processExists(pid), 1000);
+        QCOMPARE(sibling.state(), QProcess::Running);
+#else
+        QSKIP("Requires Linux process descriptors");
+#endif
+    }
 
     void foregroundOutputArrivesBeforeTheCommandCanFinish()
     {
@@ -272,10 +347,79 @@ private slots:
 
     void prompt_promptMidStreamDecaysAsTailGrows()
     {
+        QVERIFY(QSocToolShellBash::detectInteractivePrompt("Continue (y/n)?\nworking").isEmpty());
+        QVERIFY(QSocToolShellBash::detectInteractivePrompt("Continue (y/n)? yes").isEmpty());
+        QCOMPARE(
+            QSocToolShellBash::detectInteractivePrompt("ready\nContinue (y/n)?\n"),
+            QString("(y/n)"));
         /* If "(y/n)?" appeared 200 chars ago, the new tail's last 120
          * chars should not match. The detector slices to 120 chars. */
         QString tail = QStringLiteral("(y/n)?\n") + QString(200, QLatin1Char('x'));
         QVERIFY(QSocToolShellBash::detectInteractivePrompt(tail).isEmpty());
+    }
+
+    void backgroundPromptWarnsOncePerQuietPeriod()
+    {
+        QTemporaryDir directory(QDir::tempPath() + "/test_qsoc_prompt_XXXXXX");
+        QVERIFY(directory.isValid());
+        QSocToolShellBash bash;
+        QSignalSpy        stuck(&bash, &QSocToolShellBash::processStuckDetected);
+        QSignalSpy        resumed(&bash, &QSocToolShellBash::processProgressResumed);
+        QSignalSpy        finished(&bash, &QSocToolShellBash::backgroundProcessFinished);
+        const QString     reply = bash.execute(
+            {{"command",
+              "i=0; while [ ! -f release ] && [ \"$i\" -lt 200 ]; do i=$((i+1)); sleep 0.05; done"},
+             {"working_directory", directory.path().toStdString()},
+             {"background", true}});
+        const int id = backgroundProcessId(reply);
+        QVERIFY2(id > 0, qPrintable(reply));
+        const auto snapshot = [&] { return QSocToolShellBash::snapshotActive(&bash).first(); };
+        QFile      log(snapshot().outputPath);
+        QVERIFY(log.open(QIODevice::WriteOnly | QIODevice::Append));
+        const auto append = [&](const QByteArray &text) {
+            QCOMPARE(log.write(text), text.size());
+            QVERIFY(log.flush());
+        };
+        const auto tick = [&](qint64 now) {
+            QVERIFY(
+                QMetaObject::invokeMethod(
+                    &bash, "tickWatchdog", Qt::DirectConnection, Q_ARG(qint64, now)));
+        };
+        append("Continue (y/n)?");
+        tick(0);
+        tick(44000);
+        tick(45000);
+        tick(47000);
+        QCOMPARE(stuck.count(), 0);
+        tick(49000);
+        tick(51000);
+        QCOMPARE(stuck.count(), 1);
+        QCOMPARE(stuck.first().first().toInt(), id);
+        QVERIFY(snapshot().isStuck);
+
+        append("\nworking\n");
+        tick(53000);
+        QVERIFY(!snapshot().isStuck);
+        tick(98000);
+        tick(100000);
+        tick(102000);
+        QCOMPARE(stuck.count(), 1);
+        QCOMPARE(resumed.count(), 1);
+        QCOMPARE(resumed.first().first().toInt(), id);
+
+        append("Press Enter to continue");
+        tick(104000);
+        tick(149000);
+        tick(151000);
+        tick(153000);
+        QCOMPARE(stuck.count(), 2);
+        log.close();
+        QFile release(directory.filePath("release"));
+        QVERIFY(release.open(QIODevice::WriteOnly));
+        release.close();
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QVERIFY(!snapshot().isStuck);
+        QCOMPARE(resumed.count(), 1);
     }
 
     void managementWaits_areSafeAndAbortable()

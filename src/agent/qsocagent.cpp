@@ -1181,6 +1181,7 @@ void QSocAgent::handleStreamChunk(const QString &chunk)
     /* Estimate output tokens from this chunk */
     run->responseTextSeen = run->responseTextSeen || !chunk.trimmed().isEmpty();
     int chunkTokens       = estimateTokens(chunk);
+    run->responseTokens += chunkTokens;
     addTokenCount(totalOutputTokens, chunkTokens);
     streamFinalContent += chunk;
 
@@ -1198,6 +1199,7 @@ void QSocAgent::handleReasoningChunk(const QString &chunk)
         streamMonitor->notifyProgress();
     }
     int chunkTokens = estimateTokens(chunk);
+    run->responseTokens += chunkTokens;
     addTokenCount(totalOutputTokens, chunkTokens);
     emit reasoningChunk(chunk);
 }
@@ -1217,7 +1219,8 @@ QSocAgent::RetryKind QSocAgent::classifyRetry(const QString &error)
      * contain "timeout"/"network"/"connection" must NOT be retried.
      * 5xx is a transient server fault worth a short backoff; remaining
      * 4xx (auth, bad request) is a client error that surfaces at once. */
-    if (error.startsWith(QStringLiteral("[HTTP 5"))) {
+    if (error.startsWith(QStringLiteral("[HTTP 5"))
+        || error.startsWith(QStringLiteral("[HTTP 408]"))) {
         return RetryKind::Transient;
     }
     if (error.startsWith(QStringLiteral("[HTTP "))) {
@@ -1339,6 +1342,10 @@ void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
     if (run->responseTextSeen) {
         owner->finishStreamRun(
             run, RunOutcome::Error, QStringLiteral("Incomplete response: %1").arg(error));
+        return;
+    }
+    if (details.kind == QLLMStreamFailure::Billing) {
+        owner->finishStreamRun(run, RunOutcome::Error, error);
         return;
     }
     if (details.kind == QLLMStreamFailure::ThinkingLoop
@@ -1602,7 +1609,7 @@ void QSocAgent::processStreamIteration()
             return;
         }
 
-        if (countIteration) {
+        if (countIteration && run->transportRetries == 0) {
             const int streamCap = owner->agentConfig.maxTurns;
             if (turnCapReached(owner->streamIteration, streamCap)) {
                 owner->finishStreamRun(run, RunOutcome::Error, maxTurnsMessage(streamCap));
@@ -1720,6 +1727,7 @@ void QSocAgent::processStreamIteration()
         run->requestGeneration   = owner->requestUsage_.begin(std::move(snapshot));
         addTokenCount(owner->totalInputTokens, inputTokens);
         run->responseTextSeen = false;
+        run->responseTokens   = 0;
         run->llm->sendChatCompletionStream(messagesWithSystem, tools, temperature, effortLevel);
         return;
     }
@@ -1765,9 +1773,23 @@ void QSocAgent::handleStreamComplete(const json &response)
         return;
     }
 
+    const auto before = owner->requestUsage_.observed();
     owner->requestUsage_.complete(run->requestGeneration, response.value("usage", json::object()));
+    const auto after = owner->requestUsage_.observed();
     owner->checkServerCount();
     auto message = QSocMessageAuthority::withoutInternalKeys(response["choices"][0]["message"]);
+
+    /* Tool arguments arrive outside the text stream. Child usage deltas must stay monotonic. */
+    if (after.outputReportedRequests > before.outputReportedRequests) {
+        addTokenCount(
+            totalOutputTokens, after.outputTokens - before.outputTokens - run->responseTokens);
+    } else if (message.contains("tool_calls") && !message["tool_calls"].empty()) {
+        addTokenCount(
+            totalOutputTokens, estimateTokens(QString::fromStdString(message["tool_calls"].dump())));
+    }
+    emit tokenUsage(totalInputTokens.load(), totalOutputTokens.load());
+    if (restartOrStop())
+        return;
 
     /* Persist reported usage for inspection, not as a restored request anchor. */
     if (response.contains("usage") && response["usage"].is_object()) {
@@ -2209,8 +2231,11 @@ bool QSocAgent::handleToolCalls(const json &toolCalls, const ActiveRunPtr &run)
         };
         const auto publishOutput = [owner, run, displayId, toolCallId](const QString &text) {
             if (owner && owner->isCurrentRun(run) && run->stop.load() == StopMode::None
-                && run->executingToolCallId == toolCallId)
+                && run->executingToolCallId == toolCallId) {
+                if (owner->streamMonitor && !text.isEmpty())
+                    owner->streamMonitor->notifyProgress();
                 emit owner->toolCallOutput(displayId, text);
+            }
         };
         const auto recordOutcome = [owner, run](QSocToolResultStatus status) {
             if (owner && owner->isCurrentRun(run))
@@ -3740,6 +3765,16 @@ bool QSocAgent::queueTaskNotification(const QString &notification, const QString
     return true;
 }
 
+void QSocAgent::withdrawTaskNotification(const QString &key)
+{
+    if (key.isEmpty())
+        return;
+    QMutexLocker locker(&queueMutex);
+    requestQueue.removeIf([&key](const auto &item) {
+        return item.kind == QueuedRequest::Kind::Notification && item.key == key;
+    });
+}
+
 bool QSocAgent::hasQueuedNotification(const QString &key) const
 {
     QMutexLocker locker(&queueMutex);
@@ -3879,11 +3914,6 @@ void QSocAgent::armStreamMonitor()
     connect(streamMonitor, &QLongTaskMonitor::stalled, this, [this](int silentMs, int /*streak*/) {
         const int silentSec = silentMs / 1000;
         emit      stuckDetected(streamIteration, silentSec);
-        if (agentConfig.autoStatusCheck) {
-            queueTaskNotification(
-                "[System: No progress detected. Please briefly report: "
-                "1) What are you doing? 2) Any issues? 3) Estimated time remaining?]");
-        }
     });
     connect(streamMonitor, &QLongTaskMonitor::wallClockExceeded, this, [this](int elapsedMs) {
         emit stuckDetected(streamIteration, elapsedMs / 1000);

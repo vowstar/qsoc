@@ -175,14 +175,16 @@ public:
 
     void enqueueToolCall(const QString &name) { enqueueToolCalls({name}); }
 
-    void enqueueToolCalls(const QStringList &names)
+    void enqueueToolCalls(const QStringList &names, const json &usage = json::object())
     {
-        const json chunk = {
+        json chunk = {
             {"choices",
              json::array(
                  {{{"delta", {{"tool_calls", buildToolCalls(names)}}},
                    {"finish_reason", "tool_calls"}}})},
         };
+        if (!usage.empty())
+            chunk["usage"] = usage;
         QByteArray body = QByteArrayLiteral("data: ") + QByteArray::fromStdString(chunk.dump())
                           + QByteArrayLiteral("\n\ndata: [DONE]\n\n");
         responses_.enqueue({200, QByteArrayLiteral("text/event-stream"), std::move(body)});
@@ -873,6 +875,42 @@ private slots:
         QCOMPARE(agent.compactIfNeeded(), 0);
         QCOMPARE(server.requestCount(), 1);
         QVERIFY(agent.getMessages() == history);
+    }
+
+    void failedSummaryDoesNotBlockEachToolStep()
+    {
+        MockServer server;
+        QVERIFY(server.listen());
+        server.enqueueError(400);
+        server.enqueueToolCall(QStringLiteral("side_effect_tool"));
+        server.enqueueStream(QStringLiteral("done"));
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        SideEffectTool   effect;
+        registry.registerTool(&effect);
+        auto config                 = testConfig();
+        config.systemPromptOverride = QStringLiteral("Test");
+        config.compactThreshold     = 0;
+        config.keepRecentMessages   = 1;
+        QSocAgent agent(nullptr, &service, &registry, config);
+        agent.setMessages(pruningHistory());
+        QSignalSpy phases(&agent, &QSocAgent::summarizing);
+        QSignalSpy completed(&agent, &QSocAgent::runComplete);
+        agent.runStream(QStringLiteral("continue"));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 5000);
+        QCOMPARE(server.requestCount(), 3);
+        QCOMPARE(effect.executeCount(), 1);
+        QCOMPARE(phases.count(), 2);
+        QCOMPARE(phases.at(0).at(0).toBool(), true);
+        QCOMPARE(phases.at(1).at(0).toBool(), false);
+
+        server.enqueueError(400);
+        server.enqueueStream(QStringLiteral("done"));
+        agent.runStream(QStringLiteral("next"));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 2, 5000);
+        QCOMPARE(server.requestCount(), 5);
+        QCOMPARE(phases.count(), 4);
     }
 
     void memoryChildrenInheritActiveEndpoint_data()
@@ -2639,6 +2677,72 @@ private slots:
         QVERIFY(owner.isNull());
     }
 
+    void toolOnlyUsageIsVisible()
+    {
+        MockServer server;
+        QVERIFY(server.listen());
+        SideEffectTool tool;
+        server
+            .enqueueToolCalls({tool.getName()}, {{"prompt_tokens", 200}, {"completion_tokens", 37}});
+        server.enqueueStream(
+            QStringLiteral("done"), {{"prompt_tokens", 270}, {"completion_tokens", 5}});
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        registry.registerTool(&tool);
+        QSocAgent  agent(nullptr, &service, &registry, testConfig());
+        QSignalSpy reported(&agent, &QSocAgent::tokenUsage);
+        QSignalSpy completed(&agent, &QSocAgent::runComplete);
+        agent.runStream(QStringLiteral("Continue"));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 5000);
+        QCOMPARE(tool.executeCount(), 1);
+        QVERIFY(!reported.isEmpty());
+        QCOMPARE(reported.last()[1].toLongLong(), 42);
+    }
+
+    void requestTimeoutRetriesWithoutRepeatingEffects()
+    {
+        MockServer server;
+        QVERIFY(server.listen());
+        SideEffectTool tool;
+        server.enqueueToolCall(tool.getName());
+        server.enqueueError(408);
+        server.enqueueStream(QStringLiteral("recovered"));
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        registry.registerTool(&tool);
+        QSocAgent  agent(nullptr, &service, &registry, testConfig());
+        QSignalSpy completed(&agent, &QSocAgent::runComplete);
+        QSignalSpy retries(&agent, &QSocAgent::retrying);
+        agent.runStream(QStringLiteral("Continue"));
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 5000);
+        QCOMPARE(retries.count(), 1);
+        QCOMPARE(tool.executeCount(), 1);
+        QCOMPARE(server.requestCount(), 3);
+        QCOMPARE(server.requestBody(1), server.requestBody(2));
+    }
+
+    void exhaustedCreditsStopRetries()
+    {
+        MockServer server;
+        QVERIFY(server.listen());
+        server.enqueueError(429, QStringLiteral("You have no credits remaining."));
+        server.enqueueStream(QStringLiteral("unexpected retry"));
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        auto             config = testConfig();
+        config.maxRetries       = 2;
+        QSocAgent  agent(nullptr, &service, &registry, config);
+        QSignalSpy failed(&agent, &QSocAgent::runError);
+        agent.runStream(QStringLiteral("Continue"));
+        QTRY_COMPARE_WITH_TIMEOUT(failed.count(), 1, 5000);
+        QVERIFY(
+            failed.first().at(0).toString().contains(QStringLiteral("Credit balance exhausted")));
+        QCOMPARE(server.requestCount(), 1);
+    }
+
     void retryCombinationKeepsOneCorrectionAndToolResult()
     {
         MockServer server;
@@ -4397,6 +4501,30 @@ private slots:
         QCOMPARE(server.requestCount(), 1);
     }
 
+    void slowFinalAnswerDoesNotRequestAnotherTurn()
+    {
+        MockServer server;
+        QVERIFY(server.listen());
+        server.enqueueStream(QStringLiteral("done"));
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        QSocAgentConfig  config = testConfig();
+        config.autoStatusCheck  = true;
+        QSocAgent  agent(nullptr, &service, &registry, config);
+        QSignalSpy stalled(&agent, &QSocAgent::stuckDetected);
+        QSignalSpy completed(&agent, &QSocAgent::runComplete);
+        agent.runStream(QStringLiteral("finish"));
+        auto *monitor = agent.findChild<QLongTaskMonitor *>();
+        QVERIFY(monitor);
+        emit monitor->stalled(62000, 3);
+        QCOMPARE(stalled.count(), 1);
+        QCOMPARE(agent.pendingNotificationCount(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 5000);
+        QCOMPARE(server.requestCount(), 1);
+        QVERIFY(!agent.isRunning());
+    }
+
     void watchdogNotificationPreservesRequestBoundary_data()
     {
         QTest::addColumn<bool>("workspaceFailed");
@@ -4446,7 +4574,7 @@ private slots:
         QCOMPARE(effect.executeCount(), workspaceFailed ? 0 : 1);
         QCOMPARE(server.requestCount(), workspaceFailed ? 1 : 2);
         if (!workspaceFailed) {
-            QVERIFY(server.requestBody(1).contains("No progress detected"));
+            QVERIFY(!server.requestBody(1).contains("No progress detected"));
         }
         QVERIFY(!agent.isRunning());
     }
