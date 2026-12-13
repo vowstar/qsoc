@@ -305,8 +305,8 @@ def main(program):
                                 else:
                                     def cancelled():
                                         text = screen()
-                                        return "Ready" in text and "(interrupted)" in text
-                                    wait_for(cancelled, process, "a fresh cancellation notice and Ready prompt")
+                                        return "Turn stopped" in text and "(interrupted)" in text
+                                    wait_for(cancelled, process, "a fresh cancellation notice and stopped turn")
                                     protocol["send"](stream, {"id": 1, "method": "smt.solve", "params": {
                                         "smtlib": "(declare-const value Int)(assert (= value 7))",
                                         "timeout_ms": 5000}})
