@@ -204,6 +204,20 @@ bool isExternal(const QSocAgentRuntimeEvent &event)
     }
 }
 
+qsizetype statusCheckEnd(const QList<QSocAgentRuntimeEvent> &events, qsizetype pos)
+{
+    while (pos + 1 < events.size()) {
+        const auto &notice = events.at(pos);
+        const auto &reply  = events.at(pos + 1);
+        if (notice.kind != Kind::TaskNotification || !notice.flag
+            || reply.kind != Kind::ContentChunk || reply.text.size() > 120
+            || reply.text.contains(QLatin1Char('\n')))
+            break;
+        pos += 2;
+    }
+    return pos;
+}
+
 QSocAgentRuntimeEvent plainEvent(QSocAgentRuntimeEvent event)
 {
     event.text      = QSocTerminalText::plain(event.text);
@@ -310,12 +324,34 @@ void QSocTranscriptRenderer::replaceHistory(const nlohmann::json &messages, bool
     compositor.clearTranscript(keepViewport);
     compositor.todoList().setItems({});
     pendingArgs.clear();
-    streamedContent = false;
-    answerOpen      = false;
-    replaying       = true;
-    todoPaneKnown   = false;
-    for (const auto &event : QSocSessionReplay::events(messages))
-        apply(event);
+    streamedContent   = false;
+    answerOpen        = false;
+    replaying         = true;
+    todoPaneKnown     = false;
+    const auto events = QSocSessionReplay::events(messages);
+    for (qsizetype i = 0; i < events.size(); ++i) {
+        const auto end = statusCheckEnd(events, i);
+        if (end - i < 8) {
+            apply(events.at(i));
+            continue;
+        }
+
+        apply(events.at(i));
+        apply(events.at(i + 1));
+        closeAnswer();
+        QStringList checks;
+        for (qsizetype j = i + 2; j < end - 2; ++j)
+            checks.append(QSocTerminalText::plain(events.at(j).text));
+        compositor.printContent(
+            QStringLiteral("%1 automatic status checks\n").arg(checks.size() / 2),
+            QTuiScrollView::Dim);
+        auto block = std::make_unique<QTuiAssistantTextBlock>(checks.join(QStringLiteral("\n\n")));
+        block->setFolded(true);
+        compositor.contentView().appendBlock(std::move(block));
+        apply(events.at(end - 2));
+        apply(events.at(end - 1));
+        i = end - 1;
+    }
     replaying     = false;
     todoPaneKnown = true;
 }
@@ -324,8 +360,17 @@ void QSocTranscriptRenderer::startTool(const QSocAgentRuntimeEvent &event)
 {
     auto arguments = QSocTerminalText::plain(
         nlohmann::json::parse(event.text.toStdString(), nullptr, false));
-    compositor.beginToolUse(event.secondary, toolDetail(arguments), event.callId);
+    const auto detail = event.secondary == "bash_manage" ? jsonString(arguments, "action")
+                                                         : toolDetail(arguments);
+    compositor.beginToolUse(event.secondary, detail, event.callId);
     pendingArgs.insert(event.callId, std::move(arguments));
+}
+
+QString QSocTranscriptRenderer::pendingToolDetail(const QString &callId) const
+{
+    const auto args = pendingArgs.constFind(callId);
+    return args == pendingArgs.cend() ? QString()
+                                      : toolDetail(args.value()).section(QLatin1Char('\n'), 0, 0);
 }
 
 void QSocTranscriptRenderer::finishTool(const QSocAgentRuntimeEvent &event)
@@ -333,7 +378,8 @@ void QSocTranscriptRenderer::finishTool(const QSocAgentRuntimeEvent &event)
     const auto    args   = pendingArgs.take(event.callId);
     const QString name   = event.secondary;
     const auto    status = toolStatus(event);
-    updateTodos(name, event.text);
+    if (status == QTuiToolBlock::Status::Success)
+        updateTodos(name, event.text);
     if (status == QTuiToolBlock::Status::Success && (name == "edit_file" || name == "write_file"))
         appendDiff(
             jsonString(args, "file_path"),
@@ -369,7 +415,9 @@ void QSocTranscriptRenderer::updateTodos(const QString &name, const QString &res
         const auto items = parseTodoListResult(result);
         todos.setItems(items);
         todoPaneKnown = true;
-        compositor.contentView().appendBlock(std::make_unique<QTuiTodoBlock>(items));
+        auto snapshot = std::make_unique<QTuiTodoBlock>(items);
+        snapshot->setFolded(true);
+        compositor.contentView().appendBlock(std::move(snapshot));
     } else if (!todoPaneKnown) {
         return;
     } else if (name == "todo_add") {

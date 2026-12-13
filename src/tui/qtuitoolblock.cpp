@@ -6,6 +6,9 @@
 #include "tui/qtuiwidget.h"
 
 #include <utility>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
 
 namespace {
 
@@ -35,6 +38,32 @@ QTuiStyledRun colored(const QString &text, QTuiFgColor color, bool bold = false)
     return run;
 }
 
+QString failedCheck(QStringView text)
+{
+    if (text == u"BEST None")
+        return text.toString();
+    static const QRegularExpression verdict(
+        QStringLiteral(
+            R"(^(?:passed\s*:\s*false|(?:(?:verification|validation) failed|验证失败)(?:[.。!！]|[:：].*)?)$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (text.startsWith(u'{') && text.endsWith(u'}') && text.contains(u"\"passed\"")) {
+        const auto object = QJsonDocument::fromJson(text.toUtf8()).object();
+        if (object.value(QStringLiteral("passed")) != QJsonValue(false))
+            return {};
+        if (text.size() <= 72 && !text.contains(u'\n'))
+            return text.toString();
+        const auto reason = object.value(QStringLiteral("reason"));
+        if (!reason.isString())
+            return QStringLiteral("passed: false");
+        const QJsonDocument brief(QJsonObject{{"passed", false}, {"reason", reason}});
+        return QString::fromUtf8(brief.toJson(QJsonDocument::Compact)).left(240);
+    }
+    if (!text.startsWith(u"passed", Qt::CaseInsensitive)
+        && !text.startsWith(u'v', Qt::CaseInsensitive) && !text.startsWith(u"验证失败"))
+        return {};
+    return verdict.match(text.toString()).hasMatch() ? text.left(240).toString() : QString();
+}
+
 } // namespace
 
 QTuiToolBlock::QTuiToolBlock(QString toolName, QString detail)
@@ -47,7 +76,8 @@ void QTuiToolBlock::appendBody(const QString &chunk)
     if (chunk.isEmpty()) {
         return;
     }
-    QString carry = body.isEmpty() || bodyEndsLine ? QString() : body.takeLast();
+    const bool wasShort = body.size() <= 12;
+    QString    carry    = body.isEmpty() || bodyEndsLine ? QString() : body.takeLast();
     carry.append(chunk);
     bodyEndsLine            = chunk.endsWith(QLatin1Char('\n'));
     const QStringList parts = carry.split(QLatin1Char('\n'));
@@ -57,6 +87,8 @@ void QTuiToolBlock::appendBody(const QString &chunk)
     if (body.size() > 1 && body.last().isEmpty()) {
         body.removeLast();
     }
+    if (wasShort && !finished && !groupOpen_ && toolName == "bash" && body.size() > 12)
+        setFolded(true);
     invalidate();
 }
 
@@ -68,12 +100,136 @@ void QTuiToolBlock::setBody(const QString &text)
     invalidate();
 }
 
+QStringList QTuiToolBlock::shellIssues() const
+{
+    if (toolName != QStringLiteral("bash")
+        || (status != Status::Failure && status != Status::Success))
+        return {};
+    static const QRegularExpression exception(
+        QStringLiteral(R"(^\s*(?:[a-zA-Z_]\w*\.)*(?:[A-Z]\w*)?(?:Error|Exception)(?::|$))"));
+    QStringList issues;
+    if (body.size() > 1 && body.last().trimmed() == "}") {
+        const int first = body.at(0) == "status: ok" && body.at(1) == "exit_code: 0" ? 2 : 0;
+        if (body.value(first).trimmed() == "{") {
+            const auto report  = body.mid(first).join('\n').trimmed();
+            const auto verdict = failedCheck(report);
+            if (!verdict.isEmpty())
+                issues.append(verdict);
+        }
+    }
+    QString diagnostic;
+    QString cause;
+    int     frames = 0;
+    bool    fenced = false;
+    for (const auto &line : body) {
+        const auto text = QStringView(line).trimmed();
+        if (text.startsWith(u"```")) {
+            fenced = !fenced;
+            continue;
+        }
+        if (fenced)
+            continue;
+        const QString check = failedCheck(text);
+        if (!check.isEmpty())
+            issues.append(check);
+        if (text.contains(u"Segmentation fault") || text.startsWith(u"Fatal Python error:")
+            || text.contains(u"detected a memory leak") || text.contains(u"(core dumped)")
+            || exception.match(line).hasMatch())
+            cause = text.left(240).toString();
+        if (text.startsWith(u"Binary file \"") && text.contains(u", at ") && text.contains(u"[0x"))
+            ++frames;
+        if (text.startsWith(u"Traceback (most recent call last):")
+            || text.startsWith(u"error:", Qt::CaseInsensitive) || text == u"FAILED"
+            || text.startsWith(u"FAILED:") || text.startsWith(u"FAILED ")
+            || text.startsWith(u"FAIL:") || text.startsWith(u"fatal:", Qt::CaseInsensitive))
+            diagnostic = text.left(240).toString();
+    }
+    if (!cause.isEmpty())
+        issues.append(cause);
+    else if (!diagnostic.isEmpty())
+        issues.append(diagnostic);
+    else if (frames >= 2)
+        issues.append(QStringLiteral("Native stack trace in output"));
+    issues.removeDuplicates();
+    return issues;
+}
+
+QTuiToolBlock::Activity QTuiToolBlock::classifyActivity() const
+{
+    if (status != Status::Success || !summary.isEmpty() || !issues_.isEmpty())
+        return Activity::Other;
+    if (toolName == QStringLiteral("bash"))
+        return Activity::Shell;
+    if (toolName == QStringLiteral("bash_manage"))
+        return detail == QStringLiteral("status") || detail == QStringLiteral("output")
+                   ? Activity::Read
+                   : Activity::Other;
+    static const QStringList reads{
+        QStringLiteral("read_file"),
+        QStringLiteral("list_files"),
+        QStringLiteral("tool_output_read"),
+        QStringLiteral("read_document"),
+        QStringLiteral("read_waveform"),
+        QStringLiteral("web_fetch"),
+        QStringLiteral("memory_read"),
+        QStringLiteral("path_context"),
+        QStringLiteral("project_list"),
+        QStringLiteral("project_show"),
+        QStringLiteral("bus_list"),
+        QStringLiteral("bus_show"),
+        QStringLiteral("module_list"),
+        QStringLiteral("module_show")};
+    static const QStringList searches{
+        QStringLiteral("grep"),
+        QStringLiteral("web_search"),
+        QStringLiteral("query_docs"),
+        QStringLiteral("skill_find")};
+    if (reads.contains(toolName))
+        return Activity::Read;
+    return searches.contains(toolName) ? Activity::Search : Activity::Other;
+}
+
+bool QTuiToolBlock::canPreview() const
+{
+    return (activity_ != Activity::Other && body.size() > 8)
+           || (!finished && toolName == "bash" && body.size() > 12);
+}
+
+bool QTuiToolBlock::compactTodo() const
+{
+    if (status != Status::Success || !summary.isEmpty() || body.size() != 1)
+        return false;
+    return (toolName == QStringLiteral("todo_add")
+            && body.first().startsWith(QStringLiteral("Added todo #")))
+           || (toolName == QStringLiteral("todo_update")
+               && body.first().startsWith(QStringLiteral("Updated todo #")))
+           || (toolName == QStringLiteral("todo_delete")
+               && body.first().startsWith(QStringLiteral("Deleted todo #")));
+}
+
 void QTuiToolBlock::finish(Status status, const QString &summary)
 {
     this->status   = status;
     this->summary  = summary;
     this->finished = true;
+    issues_        = shellIssues();
+    activity_      = classifyActivity();
+    setDetailsVisible(groupOpen_);
     invalidate();
+}
+
+bool QTuiToolBlock::hasSuccessHeader() const
+{
+    return activity_ == Activity::Shell && body.size() >= 2 && body.at(0) == "status: ok"
+           && body.at(1) == "exit_code: 0";
+}
+
+void QTuiToolBlock::setDetailsVisible(bool visible)
+{
+    setFolded(
+        !visible
+        && (hasSuccessHeader() || canPreview() || compactTodo()
+            || (!issues_.isEmpty() && body.size() > 2)));
 }
 
 void QTuiToolBlock::layout(int width)
@@ -84,6 +240,20 @@ void QTuiToolBlock::layout(int width)
     }
     layoutDirty = false;
     rows.clear();
+
+    const bool showList = !folded && status == Status::Success
+                          && toolName == QStringLiteral("todo_list") && summary.isEmpty()
+                          && !body.isEmpty();
+    if (showList || (folded && compactTodo())) {
+        rows.append(
+            QList<QTuiStyledRun>{
+                cyanDimRun(folded ? QStringLiteral("▸ ") : QStringLiteral("▾ ")),
+                colored(QStringLiteral("✓ "), QTuiFgColor::Green, true),
+                colored(body.first(), QTuiFgColor::Default)});
+        for (qsizetype i = 1; i < body.size(); ++i)
+            rows.append(QList<QTuiStyledRun>{colored(body.at(i), QTuiFgColor::Default)});
+        return;
+    }
 
     /* Header row: ╭ + tool name in cyan-bold + dim center dot + detail. */
     {
@@ -99,8 +269,23 @@ void QTuiToolBlock::layout(int width)
         rows.append(header);
     }
 
-    /* Folded form keeps just the header plus a one-line summary. */
-    if (folded) {
+    qsizetype firstLine = 0;
+    if (folded && !issues_.isEmpty()) {
+        firstLine        = body.size();
+        const auto color = status == Status::Failure ? QTuiFgColor::Red : QTuiFgColor::Yellow;
+        for (const auto &issue : std::as_const(issues_))
+            rows.append(
+                QList<QTuiStyledRun>{cyanDimRun(QStringLiteral("▸ ")), colored(issue, color, true)});
+    } else if (folded && canPreview()) {
+        firstLine = body.size() - 3;
+        rows.append(
+            QList<QTuiStyledRun>{
+                cyanDimRun(QStringLiteral("│ ")),
+                dimRun(
+                    QStringLiteral("▸ %1 earlier lines · double-click to expand").arg(firstLine))});
+    } else if (folded && hasSuccessHeader()) {
+        firstLine = 2;
+    } else if (folded) {
         QList<QTuiStyledRun> hdr = rows.takeLast();
         QTuiStyledRun        suffix;
         suffix.text   = QStringLiteral("  ▸ %1 lines").arg(body.size());
@@ -113,11 +298,11 @@ void QTuiToolBlock::layout(int width)
 
     /* Body rows: │ + raw line. Empty body yields zero body rows so a
      * tool with no output reads as just header + footer. */
-    for (const QString &line : body) {
+    for (qsizetype i = firstLine; i < body.size(); ++i) {
         QList<QTuiStyledRun> row;
         row.append(cyanDimRun(QStringLiteral("│ ")));
         QTuiStyledRun text;
-        text.text = line;
+        text.text = body.at(i);
         text.dim  = true;
         row.append(text);
         rows.append(row);
@@ -130,7 +315,11 @@ void QTuiToolBlock::layout(int width)
         footer.append(cyanDimRun(QStringLiteral("╰ ")));
         switch (status) {
         case Status::Success:
-            footer.append(colored(QStringLiteral("✓ "), QTuiFgColor::Green, /*bold=*/true));
+            if (!issues_.isEmpty())
+                footer.append(
+                    colored(QStringLiteral("! Check output · "), QTuiFgColor::Yellow, true));
+            else
+                footer.append(colored(QStringLiteral("✓ "), QTuiFgColor::Green, true));
             break;
         case Status::Failure:
             footer.append(colored(QStringLiteral("✗ "), QTuiFgColor::Red, /*bold=*/true));
@@ -165,11 +354,17 @@ void QTuiToolBlock::layout(int width)
             summaryRun.text = QStringLiteral("partial delivery, inspect recipient results");
         } else if (status == Status::Background) {
             summaryRun.text = QStringLiteral("dispatched, check task status");
+        } else if (!issues_.isEmpty()) {
+            summaryRun.text = QStringLiteral("shell exited successfully");
+        } else if (toolName == "bash_manage" && (detail == "kill" || detail == "terminate")) {
+            summaryRun.text = QStringLiteral("stop request handled");
         } else {
             summaryRun.text = QStringLiteral("done, %1 line%2")
                                   .arg(body.size())
                                   .arg(body.size() == 1 ? QString() : QStringLiteral("s"));
         }
+        if (folded && !issues_.isEmpty())
+            summaryRun.text += QStringLiteral(" · double-click for full output");
         summaryRun.dim = true;
         footer.append(summaryRun);
         rows.append(footer);

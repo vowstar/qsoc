@@ -519,7 +519,7 @@ void QTuiCompositor::focusBlockAtScreenRow(int screenRow)
         /* Re-clicking the focused block toggles its fold. Lets users
          * collapse and re-expand a thinking / tool / table block with
          * the same gesture used to focus it. */
-        scrollView.toggleFocusedFold();
+        scrollView.toggleFocusedFold(scrollView.mapScreenToBlock(screenRow).rowInBlock == 0);
     } else {
         scrollView.setFocusedBlockIdx(idx);
     }

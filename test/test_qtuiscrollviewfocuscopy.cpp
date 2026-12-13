@@ -5,10 +5,45 @@
 #include "tui/qtuiassistanttextblock.h"
 #include "tui/qtuicodeblock.h"
 #include "tui/qtuiscrollview.h"
+#include "tui/qtuitoolblock.h"
 
 #include <QtTest>
 
 #include <memory>
+
+namespace {
+
+using Status = QTuiToolBlock::Status;
+
+QTuiToolBlock *appendTool(
+    QTuiScrollView &view,
+    const QString  &name,
+    const QString  &output,
+    Status          status = Status::Success)
+{
+    auto  block = std::make_unique<QTuiToolBlock>(name, QStringLiteral("inspect"));
+    auto *tool  = block.get();
+    view.appendBlock(std::move(block));
+    tool->appendBody(output);
+    if (status != Status::Running)
+        tool->finish(status, {});
+    return tool;
+}
+
+QString renderTools(QTuiScrollView &view)
+{
+    QTuiScreen screen(100, 40);
+    view.render(screen, 0, screen.height(), screen.width());
+    QString text;
+    for (int row = 0; row < screen.height(); ++row) {
+        for (int col = 0; col < screen.width(); ++col)
+            text += screen.at(col, row).character;
+        text += QLatin1Char('\n');
+    }
+    return text;
+}
+
+} // namespace
 
 class Test : public QObject
 {
@@ -22,6 +57,12 @@ private slots:
     void copyFocusedReturnsBlockMarkdown();
     void copyFocusedReturnsEmptyWhenNoFocus();
     void clearingFocusRestoresDefaultBackground();
+    void toolGroupCopiesAndExpands();
+    void toolGroupStopsAtImportantResults();
+    void toolGroupAcceptsReverseCompletion();
+    void longMixedSequence();
+    void repeatedIssuesKeepReason();
+    void regroupWhileReading();
 };
 
 void Test::blockAtScreenRowResolvesFocus()
@@ -151,6 +192,165 @@ void Test::clearingFocusRestoresDefaultBackground()
     QTuiScreen screen2(20, 3);
     view.render(screen2, 0, 3, 20);
     QCOMPARE(screen2.at(1, 2).bgColor, BG_DEFAULT);
+}
+
+void Test::toolGroupCopiesAndExpands()
+{
+    QTuiScrollView view;
+    view.appendBlock(std::make_unique<QTuiAssistantTextBlock>(QStringLiteral("Before")));
+    appendTool(view, "bash", "alpha");
+    appendTool(view, "read_file", "bravo");
+    appendTool(view, "bash", "charlie");
+    const auto folded = renderTools(view);
+    QVERIFY(folded.contains("3 tool calls"));
+    QVERIFY(folded.contains("2 bash"));
+    const int last = view.viewportHeight() - 1;
+    QCOMPARE(view.blockAtScreenRow(last - 1), 0);
+    QCOMPARE(view.blockAtScreenRow(last), 1);
+    view.setFocusedBlockIdx(1);
+    const auto plain    = view.copyFocusedAsPlainText();
+    const auto markdown = view.copyFocusedAsMarkdown();
+    QVERIFY(!plain.contains("Before"));
+    QVERIFY(!markdown.contains("Before"));
+    QCOMPARE(plain.count("$ bash"), 2);
+    QCOMPARE(markdown.count("**bash**"), 2);
+    const auto transcript = view.toPlainText();
+    for (const auto *output : {"alpha", "bravo", "charlie"}) {
+        QCOMPARE(plain.count(output), 1);
+        QCOMPARE(markdown.count(output), 1);
+        QCOMPARE(transcript.count(output), 1);
+    }
+
+    view.toggleFocusedFold();
+    const auto expanded = renderTools(view);
+    QVERIFY(expanded.contains("alpha"));
+    QVERIFY(expanded.contains("bravo"));
+    QVERIFY(expanded.contains("charlie"));
+    QCOMPARE(view.toPlainText(), transcript);
+    appendTool(view, "grep", "delta");
+    const auto extended = renderTools(view);
+    QVERIFY(extended.contains("alpha"));
+    QVERIFY(extended.contains("delta"));
+    view.toggleFocusedFold();
+    QVERIFY(renderTools(view).contains("4 tool calls"));
+    QCOMPARE(view.blockAtScreenRow(last - 1), 0);
+    QCOMPARE(view.blockAtScreenRow(last), 1);
+    QVERIFY(view.copyFocusedAsPlainText().contains("delta"));
+}
+
+void Test::toolGroupStopsAtImportantResults()
+{
+    QTuiScrollView view;
+    appendTool(view, "bash", "left");
+    appendTool(view, "bash", "compile rejected", Status::Failure);
+    appendTool(view, "grep", "match");
+    appendTool(view, "read_file", "still reading", Status::Running);
+    appendTool(view, "list_files", "listing");
+    appendTool(view, "write_file", "saved");
+    appendTool(view, "read_file", "source");
+    view.appendBlock(std::make_unique<QTuiAssistantTextBlock>(QStringLiteral("Conclusion")));
+    appendTool(view, "bash", "report");
+    appendTool(view, "bash", "Traceback (most recent call last):");
+    appendTool(view, "grep", "right");
+    const auto text = renderTools(view);
+    QVERIFY(!text.contains("tool calls"));
+    QVERIFY(text.contains("Check output"));
+    for (const auto *output :
+         {"left",
+          "compile rejected",
+          "match",
+          "still reading",
+          "listing",
+          "saved",
+          "source",
+          "Conclusion",
+          "report",
+          "Traceback",
+          "right"})
+        QVERIFY2(text.contains(output), output);
+}
+
+void Test::toolGroupAcceptsReverseCompletion()
+{
+    QTuiScrollView view;
+    auto          *first  = appendTool(view, "list_files", "earlier", Status::Running);
+    auto          *second = appendTool(view, "grep", "later", Status::Running);
+    second->finish(Status::Success, {});
+    QVERIFY(!renderTools(view).contains("tool calls"));
+    first->finish(Status::Success, {});
+    QVERIFY(renderTools(view).contains("2 tool calls"));
+    QCOMPARE(view.blockAtScreenRow(view.viewportHeight() - 1), 0);
+    QCOMPARE(view.blockAtScreenRow(view.viewportHeight() - 2), -1);
+    view.setFocusedBlockIdx(0);
+    const auto plain = view.copyFocusedAsPlainText();
+    QVERIFY(plain.contains("earlier"));
+    QVERIFY(plain.indexOf("earlier") < plain.indexOf("later"));
+}
+
+void Test::longMixedSequence()
+{
+    QTuiScrollView    view;
+    const QStringList tools{"bash", "read_file", "list_files", "grep", "web_search"};
+    for (int i = 0; i < 500; ++i) {
+        const auto arg   = QStringLiteral("call-%1").arg(i);
+        auto       block = std::make_unique<QTuiToolBlock>(tools.at(i % tools.size()), arg);
+        block->appendBody(arg);
+        block->finish(Status::Success, {});
+        view.appendBlock(std::move(block));
+    }
+    const auto original = view.toPlainText();
+    QVERIFY(renderTools(view).contains("500 tool calls · 100 bash · 200 reads · 200 searches"));
+    view.toggleToolDetails();
+    QVERIFY(renderTools(view).contains("call-0"));
+    view.toggleToolDetails();
+    QVERIFY(renderTools(view).contains("500 tool calls"));
+    QCOMPARE(view.copyFocusedAsPlainText().count("$ "), 500);
+    view.setToolDetailsVisible(true);
+    view.scrollToBottom();
+    QVERIFY(renderTools(view).contains("call-499"));
+    view.setToolDetailsVisible(false);
+    QVERIFY(!renderTools(view).contains("call-499"));
+    QCOMPARE(view.toPlainText(), original);
+}
+
+void Test::repeatedIssuesKeepReason()
+{
+    QTuiScrollView view;
+    const QString  failure = QStringLiteral(
+        "Traceback (most recent call last):\nframe\nValueError: range");
+    for (int i = 0; i < 50; ++i)
+        appendTool(view, "bash", failure, Status::Failure);
+    appendTool(view, "bash", failure);
+    appendTool(view, "bash", "ok");
+    const auto text = renderTools(view);
+    QVERIFY(text.contains("failed ×50"));
+    QCOMPARE(text.count("ValueError: range"), 2);
+    QVERIFY(text.contains("Check output"));
+    QVERIFY(!text.contains("frame"));
+    view.setFocusedBlockIdx(0);
+    QCOMPARE(view.copyFocusedAsPlainText().count("frame"), 50);
+    view.toggleFocusedFold();
+    QVERIFY(renderTools(view).contains("ValueError: range"));
+    view.toggleFocusedFold(false);
+    QVERIFY(renderTools(view).contains("frame"));
+}
+
+void Test::regroupWhileReading()
+{
+    QTuiScrollView view;
+    for (int i = 0; i < 80; ++i)
+        view.appendLine(QStringLiteral("line-%1").arg(i));
+    appendTool(view, "bash", "ready");
+    auto *pending = appendTool(view, "bash", "running", Status::Running);
+    renderTools(view);
+    view.scrollUp(20);
+    const auto before = renderTools(view).split('\n');
+    pending->finish(Status::Success, {});
+    const auto after = renderTools(view).split('\n');
+    QCOMPARE(after.size(), before.size());
+    // The scrollbar tracks the new transcript height.
+    for (int row = 0; row < view.viewportHeight(); ++row)
+        QCOMPARE(after.at(row).chopped(1), before.at(row).chopped(1));
 }
 
 QSOC_TEST_MAIN(Test)

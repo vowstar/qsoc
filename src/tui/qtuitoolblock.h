@@ -14,9 +14,9 @@
  * @brief Bordered scrollback block for an agent tool invocation.
  * @details Captures one (tool_name, detail, body, status) record so
  *          the user can see what the agent ran and what it got back
- *          inline with the conversation. The block is foldable: a
- *          collapsed tool call shows just the header summary, while
- *          the expanded view shows the body output line by line.
+ *          inline with the conversation. The block is foldable.
+ *          Long, successful shell commands and file queries show a
+ *          tail preview. Expanding restores every output line.
  *
  *          Visual structure:
  *          - Header   `╭ tool_name · detail`
@@ -53,6 +53,15 @@ public:
      * failure, uncertain completion, and skipped execution. */
     void finish(Status status, const QString &summary);
 
+    enum class Activity { Other, Shell, Read, Search };
+    Activity activity() const { return activity_; }
+    Status   resultStatus() const { return status; }
+    /* A one-line group must not hide a second diagnostic. */
+    QString issueSummary() const { return issues_.size() == 1 ? issues_.first() : QString(); }
+    void    setDetailsVisible(bool visible);
+    bool    groupOpen() const { return groupOpen_; }
+    void    setGroupOpen(bool open) { groupOpen_ = open; }
+
     void layout(int width) override;
     int  rowCount() const override;
     void paintRow(
@@ -69,6 +78,15 @@ public:
     QString toMarkdown() const override;
 
 private:
+    Activity    activity_  = Activity::Other;
+    bool        groupOpen_ = false;
+    QStringList issues_;
+    QStringList shellIssues() const;
+    Activity    classifyActivity() const;
+    bool        canPreview() const;
+    bool        hasSuccessHeader() const;
+    bool        compactTodo() const;
+
     QString                     toolName;
     QString                     detail;
     QStringList                 body;

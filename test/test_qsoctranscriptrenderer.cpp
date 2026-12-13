@@ -291,6 +291,8 @@ private slots:
     void matchesThePreviousClientOutput();
     void rendersEditAndWriteDiffsOnlyOnSuccess();
     void fillsTheTodoPane();
+    void showsEachTodoOnce();
+    void foldsOnlyRepeatedAutomaticChecks();
     void showsArgumentDetailAndOutcome();
     void echoesUserMessages();
     void queuedPromptMatchesReplay();
@@ -350,6 +352,74 @@ void Test::fillsTheTodoPane()
     QVERIFY(pane.contains(QStringLiteral("Review")));
     QVERIFY(pane.contains(QStringLiteral("Ship it")));
     QVERIFY(!pane.contains(QStringLiteral("Drop")));
+}
+
+void Test::foldsOnlyRepeatedAutomaticChecks()
+{
+    const std::string prompt
+        = "[System: No progress detected. Please briefly report: "
+          "1) What are you doing? 2) Any issues? 3) Estimated time remaining?]";
+    json messages = json::array();
+    for (int i = 0; i < 6; ++i) {
+        messages.push_back(
+            {{"role", "user"},
+             {"content", prompt},
+             {"_qsoc_origin", {{"kind", "task_notification"}}}});
+        messages.push_back({{"role", "assistant"}, {"content", "report-" + std::to_string(i)}});
+    }
+    messages.push_back({{"role", "user"}, {"content", prompt}});
+    messages.push_back({{"role", "assistant"}, {"content", "Final conclusion"}});
+    QTuiCompositor         compositor;
+    QSocTranscriptRenderer renderer(compositor);
+    renderer.replaceHistory(messages);
+    auto      &view    = compositor.contentView();
+    const auto visible = view.toAnsi(160);
+    QVERIFY(visible.contains(QStringLiteral("4 automatic status checks")));
+    QVERIFY(visible.contains(QStringLiteral("report-0")));
+    QVERIFY(!visible.contains(QStringLiteral("report-2")));
+    QVERIFY(visible.contains(QStringLiteral("report-5")));
+    QVERIFY(visible.contains(QStringLiteral("Final conclusion")));
+    QVERIFY(view.toPlainText().contains(QStringLiteral("report-2")));
+}
+
+void Test::showsEachTodoOnce()
+{
+    QTuiCompositor         compositor;
+    QSocTranscriptRenderer renderer(compositor);
+    auto                  &view = compositor.contentView();
+    renderer.apply(make(Kind::ToolStarted, args(json::object()), "todo_list", "list"));
+    renderer.apply(finished(
+        "todo_list",
+        "list",
+        QStringLiteral("Todo List:\n[ ] 7. Check traces (high) [in_progress]\n  Depends on: 5\n"),
+        true));
+    auto *snapshot = dynamic_cast<QTuiTodoBlock *>(view.lastBlock());
+    QVERIFY(snapshot);
+    QVERIFY(snapshot->isFolded());
+    const auto compact = view.toAnsi(100);
+    QCOMPARE(compact.count(QStringLiteral("Check traces")), 1);
+    QVERIFY(compact.contains(QStringLiteral("in_progress")));
+    QVERIFY(compact.contains(QStringLiteral("Depends on: 5")));
+    snapshot->setFolded(false);
+    QCOMPARE(view.toAnsi(100).count(QStringLiteral("Check traces")), 2);
+
+    renderer.apply(make(Kind::ToolStarted, args({{"title", "Verify"}}), "todo_add", "add"));
+    const auto result = QStringLiteral("Added todo #8: Verify (medium priority)");
+    renderer.apply(finished("todo_add", "add", result, true));
+    auto *added = view.lastBlock();
+    QVERIFY(added);
+    added->layout(100);
+    QCOMPARE(added->rowCount(), 1);
+    QVERIFY(added->toAnsi(100).contains(result));
+    QVERIFY(added->toPlainText().contains(QStringLiteral("$ todo_add")));
+    added->setFolded(false);
+    added->layout(100);
+    QCOMPARE(added->rowCount(), 3);
+
+    renderer.apply(make(Kind::ToolStarted, args(json::object()), "todo_list", "error"));
+    renderer.apply(finished("todo_list", "error", QStringLiteral("Read failed"), false));
+    QVERIFY(view.toAnsi(100).contains(QStringLiteral("Read failed")));
+    QVERIFY(screenText(compositor.todoList(), 100).contains(QStringLiteral("Verify")));
 }
 
 void Test::showsArgumentDetailAndOutcome()

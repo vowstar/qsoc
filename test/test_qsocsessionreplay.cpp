@@ -328,11 +328,15 @@ void Test::figuresReplayFromFilesAcrossCompaction()
          {{"role", "user"},
           {"content",
            json::array(
-               {{{"type", "image_url"}, {"image_url", {{"url", pngDataUrl().toStdString()}}}}})},
+               {{{"type", "text"}, {"text", "Tool attachment payload:"}},
+                {{"type", "text"}, {"text", "Image source: plot"}},
+                {{"type", "image_url"}, {"image_url", {{"url", pngDataUrl().toStdString()}}}}})},
           {"_img_tokens", 10},
           {"_qsoc_figures_backed", true}}});
     QList<Event> previews;
     for (const Event &event : QSocSessionReplay::events(history)) {
+        QVERIFY(!event.text.contains(QStringLiteral("Tool attachment payload:")));
+        QVERIFY(!event.text.contains(QStringLiteral("Image source: plot")));
         if (event.kind == Kind::ImagePreview)
             previews.append(event);
     }

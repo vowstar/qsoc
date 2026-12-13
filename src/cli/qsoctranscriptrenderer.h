@@ -30,7 +30,8 @@ public:
      * from the model, tools, files and providers loses its terminal control
      * sequences first.
      */
-    void apply(const QSocAgentRuntimeEvent &event);
+    void    apply(const QSocAgentRuntimeEvent &event);
+    QString pendingToolDetail(const QString &callId) const;
 
     /**
      * Replace the scrollback with a stored message history, rendered from

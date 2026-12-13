@@ -63,6 +63,14 @@ public:
      * future placement escapes, and the scroll view emits a clear
      * for any placement that was active on the prior frame. */
     bool isFoldable() const override { return true; }
+    bool userExpanded() const { return userExpanded_; }
+    void setUserExpanded(bool open)
+    {
+        if (released)
+            return;
+        userExpanded_ = open;
+        setFolded(!open);
+    }
 
     /* Draw SVG source into this block; @p changed runs after the result lands. */
     void drawSvg(const QByteArray &source, std::function<void(bool drawn)> changed);
@@ -112,6 +120,7 @@ private:
     mutable int   placementTop = 0;
 
     QString sourceFile;
+    bool    userExpanded_          = false;
     bool    released               = false;
     int     layoutMaxRows          = 0;
     quint64 layoutGraphicsRevision = 0;

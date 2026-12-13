@@ -5,8 +5,10 @@
 
 #include "tui/qtuicodeblock.h"
 #include "tui/qtuiimagepreviewblock.h"
+#include "tui/qtuitoolblock.h"
 #include "tui/qtuiwidget.h"
 
+#include <numeric>
 #include <utility>
 
 namespace {
@@ -315,6 +317,7 @@ void QTuiScrollView::appendLine(const QString &text, LineStyle style)
     blocks.push_back(std::make_unique<PlainLineBlock>(text, style));
     while (static_cast<int>(blocks.size()) > MAX_BLOCKS) {
         blocks.erase(blocks.begin());
+        display_.clear();
         previousVisibleBlocks_.clear();
         if (scrollOffset > 0) {
             scrollOffset--;
@@ -327,6 +330,7 @@ void QTuiScrollView::appendStyledLine(const QList<QTuiStyledRun> &runs)
     blocks.push_back(std::make_unique<StyledLineBlock>(runs));
     while (static_cast<int>(blocks.size()) > MAX_BLOCKS) {
         blocks.erase(blocks.begin());
+        display_.clear();
         previousVisibleBlocks_.clear();
         if (scrollOffset > 0) {
             scrollOffset--;
@@ -343,9 +347,11 @@ void QTuiScrollView::replaceLastStyledLine(const QList<QTuiStyledRun> &runs)
     blocks.back() = std::make_unique<StyledLineBlock>(runs);
 }
 
-void QTuiScrollView::enforceImageByteLimit()
+void QTuiScrollView::enforceImageLimits()
 {
-    qint64 total = 0;
+    qint64 total       = 0;
+    bool   havePreview = false;
+    pendingImageFolds_ = !isAtBottom();
     for (auto it = blocks.crbegin(); it != blocks.crend(); ++it) {
         auto *image = dynamic_cast<QTuiImagePreviewBlock *>(it->get());
         if (image == nullptr)
@@ -355,6 +361,11 @@ void QTuiScrollView::enforceImageByteLimit()
             total -= image->imageByteSize();
             image->releaseImageBytes();
         }
+        if (pendingImageFolds_ || image->isFolded())
+            continue;
+        if (havePreview && !image->userExpanded())
+            image->setFolded(true);
+        havePreview = true;
     }
 }
 
@@ -364,12 +375,19 @@ void QTuiScrollView::appendBlock(std::unique_ptr<QTuiBlock> block)
         return;
     }
 
+    if (toolDetails_) {
+        if (auto *tool = dynamic_cast<QTuiToolBlock *>(block.get())) {
+            tool->setGroupOpen(true);
+            tool->setDetailsVisible(true);
+        }
+    }
     const bool isImage = dynamic_cast<QTuiImagePreviewBlock *>(block.get()) != nullptr;
     blocks.push_back(std::move(block));
     if (isImage)
-        enforceImageByteLimit();
+        enforceImageLimits();
     while (static_cast<int>(blocks.size()) > MAX_BLOCKS) {
         blocks.erase(blocks.begin());
+        display_.clear();
         previousVisibleBlocks_.clear();
         if (scrollOffset > 0) {
             scrollOffset--;
@@ -399,20 +417,99 @@ void QTuiScrollView::appendPartial(const QString &text, LineStyle style)
     }
 }
 
+QString QTuiScrollView::ToolGroup::label() const
+{
+    if (!issue.isEmpty())
+        return (open ? QStringLiteral("▾ ") : QStringLiteral("▸ "))
+               + (failed ? QStringLiteral("✗ failed ×%1 · ")
+                         : QStringLiteral("! Check output ×%1 · "))
+                     .arg(count)
+               + issue;
+    QString text
+        = (open ? QStringLiteral("▾ %1 tool calls") : QStringLiteral("▸ %1 tool calls")).arg(count);
+    if (shell)
+        text += QStringLiteral(" · %1 bash").arg(shell);
+    if (reads)
+        text += reads == 1 ? QStringLiteral(" · 1 read") : QStringLiteral(" · %1 reads").arg(reads);
+    const int searches = count - shell - reads;
+    if (searches)
+        text += searches == 1 ? QStringLiteral(" · 1 search")
+                              : QStringLiteral(" · %1 searches").arg(searches);
+    return text
+           + (open ? QStringLiteral(" · double-click to collapse")
+                   : QStringLiteral(" · double-click to expand"));
+}
+
+QTuiScrollView::ToolGroup QTuiScrollView::toolGroupAt(int index) const
+{
+    ToolGroup group;
+    for (int i = index; i < static_cast<int>(blocks.size()); ++i) {
+        const auto *tool = dynamic_cast<const QTuiToolBlock *>(blocks[i].get());
+        if (!tool)
+            break;
+        const auto issue = tool->issueSummary();
+        if (issue.isEmpty() && tool->activity() == QTuiToolBlock::Activity::Other)
+            break;
+        if (index == i) {
+            group.issue  = issue;
+            group.failed = tool->resultStatus() == QTuiToolBlock::Status::Failure;
+        } else if (
+            issue != group.issue
+            || group.failed != (tool->resultStatus() == QTuiToolBlock::Status::Failure)) {
+            break;
+        }
+        group.count = i - index + 1;
+        group.shell += tool->activity() == QTuiToolBlock::Activity::Shell;
+        group.reads += tool->activity() == QTuiToolBlock::Activity::Read;
+        group.open = group.open || tool->groupOpen();
+    }
+    return group;
+}
+
+int QTuiScrollView::layoutBlocks(int width)
+{
+    display_.assign(blocks.size(), {});
+    int total = 0;
+    for (int index = 0; index < static_cast<int>(blocks.size());) {
+        const auto group = toolGroupAt(index);
+        if (group.count > 1) {
+            display_[index].group = group;
+            ++display_[index].rows;
+            ++total;
+        }
+        if (group.count == 1 || group.open) {
+            for (int i = index; i < index + group.count; ++i) {
+                blocks[i]->layout(width);
+                display_[i].rows += blocks[i]->rowCount();
+                total += blocks[i]->rowCount();
+            }
+        }
+        index += group.count;
+    }
+    return total;
+}
+
 void QTuiScrollView::render(QTuiScreen &screen, int startRow, int height, int width)
 {
+    if (pendingImageFolds_ && isAtBottom())
+        enforceImageLimits();
     int contentWidth = width - 1;
     if (contentWidth < 1) {
         contentWidth = width;
     }
 
-    /* Layout every block at the current width so per-block row counts
-     * stack into a single virtual row coordinate space. */
-    int totalVisible = 0;
-    for (const auto &block : blocks) {
-        block->layout(contentWidth);
-        totalVisible += block->rowCount();
+    /* Keep the first visible block stable when tools above or below it regroup. */
+    int    topRow = lastTotalVisible_ - scrollOffset - lastRenderHeight_;
+    size_t first  = 0;
+    if (scrollOffset > 0 && lastRenderWidth_ == contentWidth) {
+        while (first < display_.size() && topRow >= display_[first].rows) {
+            topRow -= display_[first].rows;
+            ++first;
+        }
     }
+    const bool pinned       = scrollOffset > 0 && lastRenderWidth_ == contentWidth
+                              && first < display_.size();
+    int        totalVisible = layoutBlocks(contentWidth);
 
     /* Streaming partial line is treated as a virtual trailing block
      * for paint purposes. Avoids reallocating a real PlainLineBlock
@@ -430,10 +527,29 @@ void QTuiScrollView::render(QTuiScreen &screen, int startRow, int height, int wi
     /* A non-zero offset means the user left the tail. Preserve the
      * visible rows when same-width content grows below them. Width changes
      * reflow the whole document, so only clamp those to the new range. */
-    if (hasRendered_ && scrollOffset > 0 && lastRenderWidth_ == contentWidth
+    if (anchorRow_ >= 0 && focusedBlockIdx_ >= 0
+        && focusedBlockIdx_ < static_cast<int>(blocks.size())) {
+        const int top = std::accumulate(
+            display_.begin(),
+            display_.begin() + focusedBlockIdx_,
+            0,
+            [](int sum, const DisplayBlock &item) { return sum + item.rows; });
+        scrollOffset = totalVisible - top - height + anchorRow_;
+    } else if (pinned) {
+        while (first > 0 && !display_[first].rows)
+            --first;
+        const int top = std::accumulate(
+            display_.begin(), display_.begin() + first, 0, [](int sum, const DisplayBlock &item) {
+                return sum + item.rows;
+            });
+        scrollOffset = totalVisible - top - qBound(0, topRow, qMax(0, display_[first].rows - 1))
+                       - height;
+    } else if (
+        hasRendered_ && scrollOffset > 0 && lastRenderWidth_ == contentWidth
         && totalVisible > lastTotalVisible_) {
         scrollOffset += totalVisible - lastTotalVisible_;
     }
+    anchorRow_       = -1;
     maxScrollOffset_ = qMax(0, totalVisible - qMax(0, height));
     scrollOffset     = qBound(0, scrollOffset, maxScrollOffset_);
 
@@ -455,8 +571,8 @@ void QTuiScrollView::render(QTuiScreen &screen, int startRow, int height, int wi
     int globalRow = 0;
     int blockIdx  = 0;
     for (const auto &block : blocks) {
-        const int rows = block->rowCount();
-        if (globalRow + rows <= viewTop) {
+        const int rows = display_[blockIdx].rows;
+        if (!rows || globalRow + rows <= viewTop) {
             globalRow += rows;
             ++blockIdx;
             continue;
@@ -479,7 +595,9 @@ void QTuiScrollView::render(QTuiScreen &screen, int startRow, int height, int wi
                 VisibleGraphicsEntry{
                     block.get(), firstScreenRowOne, /*col=*/1, contentWidth, visible});
         }
-        const bool focused = (blockIdx == focusedBlockIdx_);
+        const bool  focused = (blockIdx == focusedBlockIdx_);
+        const auto &group   = display_[blockIdx].group;
+        const bool  header  = group.count > 1;
         for (int rowInBlock = 0; rowInBlock < rows; ++rowInBlock) {
             const int gRow = globalRow + rowInBlock;
             if (gRow < viewTop || gRow >= viewBottom) {
@@ -491,7 +609,20 @@ void QTuiScrollView::render(QTuiScreen &screen, int startRow, int height, int wi
                 rowToBlock_[rowLocal]      = blockIdx;
                 rowToRowInBlock_[rowLocal] = rowInBlock;
             }
-            block->paintRow(screen, screenY, rowInBlock, /*xOffset=*/0, contentWidth, focused, false);
+            if (header && rowInBlock == 0)
+                screen.putString(
+                    0,
+                    screenY,
+                    group.label().left(contentWidth),
+                    false,
+                    group.issue.isEmpty(),
+                    false,
+                    group.issue.isEmpty()
+                        ? QTuiFgColor::Cyan
+                        : (group.failed ? QTuiFgColor::Red : QTuiFgColor::Yellow));
+            else
+                block->paintRow(
+                    screen, screenY, rowInBlock - int(header), 0, contentWidth, focused, false);
             if (focused) {
                 /* Subtle bg tint across the painted row so the focused
                  * block stands out without overdrawing block content.
@@ -609,29 +740,86 @@ QString QTuiScrollView::blockSelectedLogicalText(
     return blocks[blockIdx]->selectedLogicalText(rowStartInBlock, colStart, rowEndInBlock, colEnd);
 }
 
+QTuiScrollView::ToolGroup QTuiScrollView::focusedGroup() const
+{
+    if (focusedBlockIdx_ < 0 || focusedBlockIdx_ >= static_cast<int>(display_.size()))
+        return {};
+    return display_[focusedBlockIdx_].group;
+}
+
+QString QTuiScrollView::copyFocused(bool markdown) const
+{
+    if (focusedBlockIdx_ < 0 || focusedBlockIdx_ >= static_cast<int>(blocks.size()))
+        return {};
+    const auto group = focusedGroup();
+    const int  count = group.open ? 1 : group.count;
+    QString    result;
+    for (int i = 0; i < count; ++i) {
+        const auto &block = blocks[focusedBlockIdx_ + i];
+        result += markdown ? block->toMarkdown() : block->toPlainText();
+    }
+    return result;
+}
+
 QString QTuiScrollView::copyFocusedAsMarkdown() const
 {
-    if (focusedBlockIdx_ < 0 || focusedBlockIdx_ >= static_cast<int>(blocks.size())) {
-        return {};
-    }
-    return blocks[focusedBlockIdx_]->toMarkdown();
+    return copyFocused(true);
 }
 
 QString QTuiScrollView::copyFocusedAsPlainText() const
 {
-    if (focusedBlockIdx_ < 0 || focusedBlockIdx_ >= static_cast<int>(blocks.size())) {
-        return {};
-    }
-    return blocks[focusedBlockIdx_]->toPlainText();
+    return copyFocused(false);
 }
 
-void QTuiScrollView::toggleFocusedFold()
+void QTuiScrollView::toggleToolDetails()
+{
+    if (focusedBlockIdx_ < 0) {
+        for (int i = static_cast<int>(display_.size()) - 1; i >= 0; --i) {
+            if (display_[i].rows && dynamic_cast<QTuiToolBlock *>(blocks[i].get())) {
+                setFocusedBlockIdx(i);
+                break;
+            }
+        }
+    }
+    toggleFocusedFold();
+}
+
+void QTuiScrollView::setToolDetailsVisible(bool visible)
+{
+    toolDetails_ = visible;
+    for (const auto &block : blocks) {
+        if (auto *tool = dynamic_cast<QTuiToolBlock *>(block.get())) {
+            tool->setGroupOpen(visible);
+            tool->setDetailsVisible(visible);
+        }
+    }
+    setFocusedBlockIdx(-1);
+}
+
+void QTuiScrollView::toggleFocusedFold(bool groupHeader)
 {
     if (focusedBlockIdx_ < 0 || focusedBlockIdx_ >= static_cast<int>(blocks.size())) {
         return;
     }
     auto &block = blocks[focusedBlockIdx_];
     if (!block->isFoldable()) {
+        return;
+    }
+    const auto group = focusedGroup();
+    if (groupHeader && group.count > 1) {
+        for (int i = 0; i < group.count; ++i)
+            static_cast<QTuiToolBlock *>(blocks[focusedBlockIdx_ + i].get())
+                ->setGroupOpen(!group.open && i == 0);
+        const auto row = std::find(rowToBlock_.begin(), rowToBlock_.end(), focusedBlockIdx_);
+        anchorRow_     = row == rowToBlock_.end() ? 0 : static_cast<int>(row - rowToBlock_.begin());
+        if (!group.open)
+            anchorRow_ = qMin(anchorRow_, lastRenderHeight_ / 3);
+        return;
+    }
+    if (auto *image = dynamic_cast<QTuiImagePreviewBlock *>(block.get())) {
+        image->setUserExpanded(image->isFolded());
+        if (image->userExpanded())
+            anchorRow_ = 0;
         return;
     }
     block->setFolded(!block->isFolded());
@@ -805,18 +993,12 @@ void QTuiScrollView::revealBlock(int blockIndex)
 {
     if (blockIndex < 0 || blockIndex >= static_cast<int>(blocks.size()))
         return;
-    blocks[blockIndex]->setFolded(false);
-    if (lastRenderWidth_ > 0)
-        blocks[blockIndex]->layout(lastRenderWidth_);
-    int top   = 0;
-    int total = 0;
-    for (int index = 0; index < static_cast<int>(blocks.size()); ++index) {
-        if (index == blockIndex)
-            top = total;
-        total += blocks[index]->rowCount();
-    }
-    scrollOffset = qMax(0, total - top - lastRenderHeight_);
+    if (auto *image = dynamic_cast<QTuiImagePreviewBlock *>(blocks[blockIndex].get()))
+        image->setUserExpanded(true);
+    else
+        blocks[blockIndex]->setFolded(false);
     setFocusedBlockIdx(blockIndex);
+    anchorRow_ = 0;
 }
 
 bool QTuiScrollView::contains(const QTuiBlock *block) const
@@ -829,6 +1011,9 @@ bool QTuiScrollView::contains(const QTuiBlock *block) const
 void QTuiScrollView::clear(bool keepViewport)
 {
     blocks.clear();
+    pendingImageFolds_ = false;
+    display_.clear();
+    anchorRow_ = -1;
     partialLine.clear();
     if (!keepViewport) {
         scrollOffset      = 0;

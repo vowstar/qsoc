@@ -120,7 +120,9 @@ public:
 
     /* Toggle the focused block's fold state if it is foldable. No-op
      * when no block is focused or the block does not support folding. */
-    void toggleFocusedFold();
+    void toggleFocusedFold(bool groupHeader = true);
+    void toggleToolDetails();
+    void setToolDetailsVisible(bool visible);
 
     /* Get all content as plain text (for dumping after alt screen exit) */
     QString toPlainText() const;
@@ -156,10 +158,34 @@ public:
     void                       setImageByteLimit(qint64 bytes) { imageByteLimit_ = bytes; }
 
 private:
-    void enforceImageByteLimit();
+    void enforceImageLimits();
+
+    struct ToolGroup
+    {
+        int     count = 1;
+        int     shell = 0;
+        int     reads = 0;
+        bool    open  = false;
+        QString issue;
+        bool    failed = false;
+        QString label() const;
+    };
+    ToolGroup toolGroupAt(int index) const;
+    QString   copyFocused(bool markdown) const;
+    int       layoutBlocks(int width);
+    struct DisplayBlock
+    {
+        int       rows = 0;
+        ToolGroup group;
+    };
+    std::vector<DisplayBlock> display_;
+    ToolGroup                 focusedGroup() const;
+    int                       anchorRow_   = -1;
+    bool                      toolDetails_ = false;
 
     std::vector<std::unique_ptr<QTuiBlock>> blocks;
-    qint64                                  imageByteLimit_ = 512 * 1024 * 1024;
+    qint64                                  imageByteLimit_    = 512 * 1024 * 1024;
+    bool                                    pendingImageFolds_ = false;
     QString                                 partialLine; /* Current incomplete line */
     LineStyle                               partialStyle      = Normal;
     int                                     scrollOffset      = 0; /* 0 = at bottom */

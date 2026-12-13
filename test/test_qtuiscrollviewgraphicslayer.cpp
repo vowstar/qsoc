@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "qsoc_test.h"
+#include "tui/qtuiassistanttextblock.h"
 #include "tui/qtuiblock.h"
 #include "tui/qtuiimagepreviewblock.h"
 #include "tui/qtuiscrollview.h"
@@ -178,7 +179,9 @@ private slots:
     void collectGraphicsDestroyWalksAllBlocks();
 
     /* Fold semantics */
-    void appendingImageKeepsPriorImagesExpanded();
+    void newImageFoldsOlderPreviewsAndClearsTheirPlacements();
+    void manuallyOpenedImagesRemainExpanded();
+    void newImagePreservesScrolledReadingPosition();
     void oldestImagesReleaseBytesPastTheCap();
     void foldedBlockTriggersClearOnNextFrame();
     void foldedBlockNotPlacedEvenWhenVisible();
@@ -363,22 +366,80 @@ void Test::collectGraphicsDestroyWalksAllBlocks()
     }
 }
 
-/* History keeps every image expanded, so scrolling back shows it again. */
-void Test::appendingImageKeepsPriorImagesExpanded()
+void Test::newImageFoldsOlderPreviewsAndClearsTheirPlacements()
 {
+    qputenv("TERM_PROGRAM", "ghostty");
     QTuiScrollView view;
-    auto           first = std::make_unique<QTuiImagePreviewBlock>(
-        QStringLiteral("/tmp/first.png"), QStringLiteral("image/png"), 320, 240, makeRealPngBytes());
-    auto *firstPtr = first.get();
-    view.appendBlock(std::move(first));
-    view.appendBlock(
-        std::make_unique<QTuiImagePreviewBlock>(
-            QStringLiteral("/tmp/second.png"),
-            QStringLiteral("image/png"),
-            320,
-            240,
-            makeRealPngBytes()));
-    QVERIFY(!firstPtr->isFolded());
+    QTuiScreen     screen(60, 24);
+    auto          *first = appendImage(view);
+    auto  conclusion = std::make_unique<QTuiAssistantTextBlock>(QStringLiteral("Checks passed"));
+    auto *text       = conclusion.get();
+    view.appendBlock(std::move(conclusion));
+    QVERIFY(renderFrame(view, screen, 22).contains("a=p"));
+    auto         *latest  = appendImage(view);
+    const QString updated = renderFrame(view, screen, 22);
+    QVERIFY(updated.contains("a=d,d=i,"));
+    QVERIFY(!renderFrame(view, screen, 22).contains("a=d,d=i,"));
+    QVERIFY(first->isFolded());
+    QCOMPARE(first->rowCount(), 1);
+    QVERIFY(first->imageByteSize() > 0);
+    QVERIFY(!latest->isFolded());
+    QVERIFY(!text->isFolded());
+    QVERIFY(view.toPlainText().contains("Checks passed"));
+    QCOMPARE(view.figures().size(), 2);
+}
+
+void Test::manuallyOpenedImagesRemainExpanded()
+{
+    qputenv("TERM_PROGRAM", "ghostty");
+    QTuiScrollView view;
+    QTuiScreen     screen(60, 10);
+    auto          *first  = appendImage(view);
+    auto          *second = appendImage(view);
+    appendImage(view);
+    renderFrame(view, screen, 4);
+    view.revealBlock(view.figures().at(1).first);
+    renderFrame(view, screen, 4);
+    QCOMPARE(view.blockAtScreenRow(0), 1);
+    QCOMPARE(view.mapScreenToBlock(0).rowInBlock, 0);
+    QVERIFY(!second->isFolded());
+    view.setFocusedBlockIdx(0);
+    view.toggleFocusedFold();
+    renderFrame(view, screen, 4);
+    QCOMPARE(view.blockAtScreenRow(0), 0);
+    view.setFocusedBlockIdx(-1);
+    view.scrollToBottom();
+    appendImage(view);
+    renderFrame(view, screen, 4);
+    QVERIFY(!first->isFolded());
+    QVERIFY(!second->isFolded());
+    view.setFocusedBlockIdx(0);
+    view.toggleFocusedFold();
+    appendImage(view);
+    QVERIFY(first->isFolded());
+}
+
+void Test::newImagePreservesScrolledReadingPosition()
+{
+    qputenv("TERM_PROGRAM", "ghostty");
+    QTuiScrollView view;
+    QTuiScreen     screen(60, 10);
+    auto          *first = appendImage(view);
+    view.appendLine("Result");
+    renderFrame(view, screen, 4);
+    view.scrollUp(2);
+    renderFrame(view, screen, 4);
+    QVERIFY(!view.isAtBottom());
+    const auto anchor = view.mapScreenToBlock(0);
+    auto      *latest = appendImage(view);
+    renderFrame(view, screen, 4);
+    QVERIFY(!first->isFolded());
+    QCOMPARE(view.blockAtScreenRow(0), 0);
+    QCOMPARE(view.mapScreenToBlock(0).rowInBlock, anchor.rowInBlock);
+    view.scrollToBottom();
+    renderFrame(view, screen, 4);
+    QVERIFY(first->isFolded());
+    QVERIFY(!latest->isFolded());
 }
 
 void Test::oldestImagesReleaseBytesPastTheCap()

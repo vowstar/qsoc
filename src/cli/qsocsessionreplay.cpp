@@ -179,6 +179,12 @@ void Builder::user(const json &message)
     const auto content = message.find("content");
     if (QSocMessageAuthority::isRuntimeReminder(message) || content == message.end())
         return;
+    if (content->is_array() && !content->empty() && content->front().is_object()
+        && message.contains("_qsoc_figures_backed") && message.at("_qsoc_figures_backed") == true
+        && stringValue(content->front(), "text") == QStringLiteral("Tool attachment payload:")) {
+        figures(message);
+        return;
+    }
     const QString text  = textOf(*content);
     const auto    shell = QSocShellCommandMessage::events(message);
     if (!shell.isEmpty()) {
@@ -186,7 +192,15 @@ void Builder::user(const json &message)
         out.append(shell);
     } else if (!QSocMessageAuthority::isUserRequest(message) || text.startsWith(kNotification)) {
         const auto fields = QSocTaskNotificationText::parse(text);
-        push(Kind::TaskNotification, fields ? QSocTaskNotificationText::summaryLine(*fields) : text);
+        auto      &notice = push(
+            Kind::TaskNotification, fields ? QSocTaskNotificationText::summaryLine(*fields) : text);
+        const auto origin = message.find("_qsoc_origin");
+        notice.flag
+            = origin != message.end() && stringValue(*origin, "kind") == "task_notification"
+              && text
+                     == QStringLiteral(
+                         "[System: No progress detected. Please briefly report: "
+                         "1) What are you doing? 2) Any issues? 3) Estimated time remaining?]");
     } else if (text.startsWith(kSummaryPrefix)) {
         endTurn();
         push(Kind::Compacted, {}).json = {

@@ -266,7 +266,6 @@ void QTuiImagePreviewBlock::drawSvg(const QByteArray &source, std::function<void
                 mimeType = QStringLiteral("image/png");
                 widthPx  = image.width();
                 heightPx = image.height();
-                setFolded(false);
             }
             layoutDirty = true;
             changed(!image.isNull());
@@ -277,12 +276,14 @@ void QTuiImagePreviewBlock::releaseImageBytes()
 {
     if (released)
         return;
-    byteSize    = bytes.size();
-    bytes       = QByteArray();
-    released    = true;
-    cellRaster  = QImage();
-    inlineData  = QString();
-    inlineCells = QSize();
+    byteSize      = bytes.size();
+    bytes         = QByteArray();
+    released      = true;
+    cellRaster    = QImage();
+    inlineData    = QString();
+    inlineCells   = QSize();
+    userExpanded_ = false;
+    layoutDirty   = true;
     setFolded(true);
 }
 
@@ -310,6 +311,8 @@ void QTuiImagePreviewBlock::layout(int width)
      * so the user can identify the file even when no graphics protocol
      * is available. */
     QList<QTuiStyledRun> row;
+    if (folded && !bytes.isEmpty() && protocol_ != GraphicsProtocol::None)
+        row.append(coloredRun(QStringLiteral("▸ "), QTuiFgColor::Cyan, true));
     row.append(coloredRun(QStringLiteral("[image: "), QTuiFgColor::Cyan, /*bold=*/true));
     {
         QFileInfo     fi(sourceLabel);
