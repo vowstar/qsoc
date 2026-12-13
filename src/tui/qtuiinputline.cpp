@@ -179,20 +179,21 @@ void QTuiInputLine::render(QTuiScreen &screen, int startY, int width)
         return;
     }
 
-    /* Empty buffer: show the dim hint after "> ". A predicted next input
-     * (ghost text) takes precedence over the static discovery placeholder. */
-    if (text.isEmpty() && !(ghostText.isEmpty() && placeholder.isEmpty())) {
-        screen.putString(0, startY, QStringLiteral("> "));
-        QString hint      = ghostText.isEmpty() ? placeholder : ghostText;
-        int     available = width - 2;
-        if (available > 0) {
-            screen.putString(
-                2,
-                startY,
-                QTuiText::truncate(hint, available),
-                /*bold=*/false,
-                /*dim=*/true);
+    if (text.isEmpty()) {
+        screen.putString(0, startY, kPromptPrimary);
+        int     column = 2;
+        QString hint   = placeholder;
+        if (!ghostText.isEmpty()) {
+            const QString label = QStringLiteral("[Suggestion] ");
+            screen.putString(column, startY, label, true, false, false, QTuiFgColor::Cyan);
+            column += static_cast<int>(label.size());
+            hint                  = ghostText;
+            const QString actions = QStringLiteral("  Tab edit · Enter send");
+            if (QTuiText::visualWidth(hint) + actions.size() <= width - column)
+                hint += actions;
         }
+        if (width > column)
+            screen.putString(column, startY, QTuiText::truncate(hint, width - column), false, true);
         return;
     }
 

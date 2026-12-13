@@ -5,6 +5,23 @@
 
 #include "tui/qtuiansi.h"
 
+#include <QRegularExpression>
+
+namespace {
+
+QString commandPreview(QString command)
+{
+    static const QRegularExpression changeDir(
+        QStringLiteral(R"re(^cd (?:-- )?(?:'[^']+'|"[^"]+"|[^ '";&|]+) *&& *)re"));
+    static const QRegularExpression timed(
+        QStringLiteral(R"re(^(?:(?:ba)?sh [^ '";&|]+\.sh )?timeout \d+(?:\.\d+)?[smhd]? )re"));
+    command.remove(changeDir);
+    command.remove(timed);
+    return command;
+}
+
+} // namespace
+
 const QStringList QTuiStatusBar::spinnerFrames = {"-", "\\", "|", "/"};
 const QStringList QTuiStatusBar::dotFrames     = {"   ", ".  ", ".. ", "..."};
 
@@ -33,6 +50,27 @@ void QTuiStatusBar::renderUserLine(QTuiScreen &screen, int startY, int width) co
     }
 }
 
+QString QTuiStatusBar::formatActivity(
+    const QString &phase, qint64 quietSeconds, qint64 toolSeconds, int width)
+{
+    const bool tool  = toolSeconds >= 0;
+    QString    label = phase;
+    if (tool)
+        label += QLatin1Char(' ') + QTuiText::formatDuration(toolSeconds);
+    if (quietSeconds < 60)
+        return label;
+
+    const QString elapsed = QTuiText::formatDuration(quietSeconds);
+    const QString full    = label
+                            + (tool ? QStringLiteral(" · quiet ") : QStringLiteral(" · waiting "))
+                            + elapsed;
+    if (QTuiText::visualWidth(full) <= width)
+        return full;
+    const QString brief = phase + (tool ? QStringLiteral(" quiet ") : QStringLiteral(" "))
+                          + elapsed;
+    return QTuiText::visualWidth(brief) <= width ? brief : label;
+}
+
 void QTuiStatusBar::render(QTuiScreen &screen, int startY, int width)
 {
     if (!userLine_.isEmpty()) {
@@ -45,14 +83,15 @@ void QTuiStatusBar::render(QTuiScreen &screen, int startY, int width)
     /* Right-aligned task pill (▶ N tasks). Drawn first so the main line
      * truncation can leave room. Empty when count == 0. */
     QString taskPill;
-    if (taskCount_ > 0) {
+    if (taskCount_ > 0 && width >= 20) {
         /* Plain ASCII to avoid wide-character ambiguity at the right
          * margin (the BLACK RIGHT-POINTING TRIANGLE is Narrow per
          * Unicode but East Asian Ambiguous in some terminals, which
          * clips the trailing 's'). */
-        taskPill = QStringLiteral("> %1 task%2")
-                       .arg(taskCount_)
-                       .arg(taskCount_ == 1 ? QString() : QStringLiteral("s"));
+        taskPill = width < 44 ? QStringLiteral(">%1").arg(taskCount_)
+                              : QStringLiteral("> %1 task%2")
+                                    .arg(taskCount_)
+                                    .arg(taskCount_ == 1 ? QString() : QStringLiteral("s"));
     }
     const int pillWidth = QTuiText::visualWidth(taskPill);
     /* Leave a 2-column right margin: terminal emulators commonly treat
@@ -61,6 +100,15 @@ void QTuiStatusBar::render(QTuiScreen &screen, int startY, int width)
      * trailing glyph gets eaten on both VT and tmux passthrough. */
     const int pillStart = pillWidth > 0 ? qMax(0, width - pillWidth - 2) : width;
     const int mainWidth = pillWidth > 0 ? qMax(0, pillStart - 1) : width;
+    if (!taskPill.isEmpty()) {
+        screen.putString(
+            pillStart,
+            startY,
+            taskPill,
+            taskPillFocused_,
+            !taskAlert_ && !taskPillFocused_,
+            taskAlert_ || taskPillFocused_);
+    }
 
     if (!running) {
         /* Idle state: static, no spinner/timer */
@@ -85,19 +133,6 @@ void QTuiStatusBar::render(QTuiScreen &screen, int startY, int width)
             line += QString(" [Goal: %1%2]").arg(goalText_, tag);
         }
         screen.putString(0, startY, QTuiText::truncate(line, mainWidth), false, true); /* dim */
-        if (!taskPill.isEmpty()) {
-            /* Focus state takes precedence: pill is bold + inverted so the
-             * user sees the focus jump unambiguously. Alert (stuck task)
-             * also inverts; focus implies alert-style invert. */
-            const bool focused = taskPillFocused_;
-            screen.putString(
-                pillStart,
-                startY,
-                taskPill,
-                /*bold*/ focused,
-                /*dim*/ !taskAlert_ && !focused,
-                /*inverted*/ taskAlert_ || focused);
-        }
         return;
     }
 
@@ -112,7 +147,7 @@ void QTuiStatusBar::render(QTuiScreen &screen, int startY, int width)
     QString tokenStr;
     if (inputTokens > 0 || outputTokens > 0) {
         tokenStr
-            = QString("%1/%2")
+            = QString("Σ ↑%1 ↓%2")
                   .arg(QTuiText::formatNumber(inputTokens), QTuiText::formatNumber(outputTokens));
     }
 
@@ -121,26 +156,11 @@ void QTuiStatusBar::render(QTuiScreen &screen, int startY, int width)
         toolInfo = QString("[%1 tools]").arg(toolCallCount);
     }
 
-    QString warning;
-    if (stepSeconds >= 120) {
-        warning = " [Slow!]";
-    } else if (stepSeconds >= 60) {
-        warning = " [Slow]";
-    }
-
-    /* Surface a short detail (e.g. the file path for read_file or the
-     * shell command for bash) so a 60s tool call does not look like a
-     * frozen "Working" line. Cap detail length so the right-side meta
-     * (tokens, time, tools, model) still has room to render. */
-    QString status = currentStatus;
-    if (!lastToolDetail.isEmpty()) {
-        const int detailCap = 40;
-        QString   trimmed   = lastToolDetail.simplified();
-        if (trimmed.size() > detailCap) {
-            trimmed = trimmed.left(detailCap - 1) + QStringLiteral("…");
-        }
-        status += QStringLiteral(" ") + trimmed;
-    }
+    const qint64  toolSeconds = toolTimer.isValid() ? toolTimer.elapsed() / 1000 : -1;
+    const QString activity    = formatActivity(currentStatus, stepSeconds, toolSeconds, mainWidth);
+    QString       status      = activity;
+    if (!toolPreview.isEmpty())
+        status += QStringLiteral(" ") + toolPreview;
     if (tokenStr.isEmpty()) {
         line = QString("%1 %2%3 (%4)").arg(spinner, status, dots, timeStr);
     } else {
@@ -168,18 +188,11 @@ void QTuiStatusBar::render(QTuiScreen &screen, int startY, int width)
                                                : QStringLiteral("|%1").arg(goalStatusTag_);
         line += QString(" [Goal: %1%2]").arg(goalText_, tag);
     }
-    line += warning;
 
+    /* Keep the phase ahead of the spinner and truncation dots on narrow screens. */
+    if (QTuiText::visualWidth(activity) + 5 > mainWidth)
+        line = activity;
     screen.putString(0, startY, QTuiText::truncate(line, mainWidth));
-    if (!taskPill.isEmpty()) {
-        screen.putString(
-            width - pillWidth,
-            startY,
-            taskPill,
-            /*bold*/ false,
-            /*dim*/ !taskAlert_,
-            /*inverted*/ taskAlert_);
-    }
 }
 
 void QTuiStatusBar::setStatus(const QString &status)
@@ -191,6 +204,8 @@ void QTuiStatusBar::setStatus(const QString &status)
      * confusing — the user just saw the command they ran linger
      * across the next phase of the loop. */
     lastToolDetail.clear();
+    toolPreview.clear();
+    toolTimer.invalidate();
 }
 
 void QTuiStatusBar::setTaskCount(int count)
@@ -254,7 +269,12 @@ void QTuiStatusBar::toolCalled(const QString &toolName, const QString &detail)
 {
     toolCallCount++;
     lastToolDetail = detail;
-    currentStatus  = toolName;
+    toolPreview    = detail.simplified();
+    if (toolName == QStringLiteral("bash"))
+        toolPreview = commandPreview(toolPreview);
+    toolPreview   = QTuiText::truncate(toolPreview, 40);
+    currentStatus = toolName;
+    toolTimer.start();
     stepTimer.restart();
 }
 
@@ -306,6 +326,10 @@ void QTuiStatusBar::resetProgress()
 
 void QTuiStatusBar::startTimers()
 {
+    if (running) {
+        resetProgress();
+        return;
+    }
     running       = true;
     toolCallCount = 0;
     inputTokens   = 0;
@@ -317,6 +341,7 @@ void QTuiStatusBar::startTimers()
 void QTuiStatusBar::stopTimers()
 {
     running = false;
+    toolTimer.invalidate();
     stepTimer.invalidate();
     totalTimer.invalidate();
 }

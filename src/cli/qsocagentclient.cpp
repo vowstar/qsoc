@@ -22,6 +22,7 @@
 #include "cli/qagentinputmonitor.h"
 #include "cli/qsocexternaleditor.h"
 #include "cli/qsoctranscriptrenderer.h"
+#include "cli/qsocturnstatus.h"
 #include "cli/qterminalcapability.h"
 #include "common/qsocconsole.h"
 #include "tui/qtuicompositor.h"
@@ -183,17 +184,22 @@ bool QSocCliWorker::runAgentClientLoop(
     QSocAgentInputHistory inputHistory;
     QStringList           history;
     QString               ghost;
-    QString               searchQuery;
-    QString               searchResult;
-    bool                  searching = false;
-    QAgentHistorySearch   historySearch(history);
-    int                   historyPosition = 0;
-    QString               draft;
-    QStringList           commandNames;
-    QString               completionQuery;
-    int                   completionStart = -1;
-    bool                  fileCompletion  = false;
-    QTimer                completionTimer;
+    QString               idleStatus      = QStringLiteral("Ready");
+    const auto            clearSuggestion = [&] {
+        ghost.clear();
+        inputWidget.setGhostText({});
+    };
+    QString             searchQuery;
+    QString             searchResult;
+    bool                searching = false;
+    QAgentHistorySearch historySearch(history);
+    int                 historyPosition = 0;
+    QString             draft;
+    QStringList         commandNames;
+    QString             completionQuery;
+    int                 completionStart = -1;
+    bool                fileCompletion  = false;
+    QTimer              completionTimer;
     completionTimer.setSingleShot(true);
     completionTimer.setInterval(100);
     const auto hideCompletion = [&] {
@@ -261,6 +267,7 @@ bool QSocCliWorker::runAgentClientLoop(
             for (const auto &value : state.value("commands").toArray())
                 commandNames.append(value.toString());
             commandNames.append("/figures");
+            commandNames.append("/details");
             if (client.hasCapability("resources") && !commandNames.contains("/resources"))
                 commandNames.append("/resources");
         }
@@ -312,6 +319,9 @@ bool QSocCliWorker::runAgentClientLoop(
             return;
         }
         dismissInterrupt();
+        clearSuggestion();
+        statusBarWidget.setStatus(QStringLiteral("Waiting for input"));
+        compositor.render();
         inputMonitor.stop();
         const QString type = data.value("type").toString();
         if (type == "secret" || type == "edit") {
@@ -382,6 +392,8 @@ bool QSocCliWorker::runAgentClientLoop(
             }
         }
         send("answer", answer);
+        statusBarWidget.setStatus(running ? QStringLiteral("Reasoning") : idleStatus);
+        statusBarWidget.resetProgress();
         inputMonitor.resetEscState();
         inputMonitor.start(!singleQuery);
         compositor.invalidate();
@@ -412,21 +424,37 @@ bool QSocCliWorker::runAgentClientLoop(
             case QSocAgentRuntimeEvent::Kind::ReasoningChunk:
             case QSocAgentRuntimeEvent::Kind::ToolOutput:
             case QSocAgentRuntimeEvent::Kind::ToolFinished:
+                statusBarWidget.resetProgress();
+                if (event.kind == QSocAgentRuntimeEvent::Kind::ContentChunk)
+                    statusBarWidget.setStatus(QStringLiteral("Responding"));
+                else if (event.kind != QSocAgentRuntimeEvent::Kind::ToolOutput)
+                    statusBarWidget.setStatus(QStringLiteral("Reasoning"));
+                compositor.render();
+                break;
             case QSocAgentRuntimeEvent::Kind::Output:
             case QSocAgentRuntimeEvent::Kind::TaskNotification:
+                compositor.render();
+                break;
             case QSocAgentRuntimeEvent::Kind::SessionStarted:
             case QSocAgentRuntimeEvent::Kind::SessionCleared:
+                idleStatus = QStringLiteral("Ready");
+                clearSuggestion();
                 compositor.render();
                 break;
             case QSocAgentRuntimeEvent::Kind::ToolStarted:
-                statusBarWidget.toolCalled(event.secondary, event.text.left(60));
+                statusBarWidget.toolCalled(event.secondary, renderer.pendingToolDetail(event.callId));
                 compositor.render();
                 break;
             case QSocAgentRuntimeEvent::Kind::RunComplete:
             case QSocAgentRuntimeEvent::Kind::RunError:
             case QSocAgentRuntimeEvent::Kind::RunAborted:
                 dismissInterrupt();
-                statusBarWidget.setStatus(QStringLiteral("Ready"));
+                idleStatus = event.kind == QSocAgentRuntimeEvent::Kind::RunError
+                                 ? QStringLiteral("Turn failed")
+                             : event.kind == QSocAgentRuntimeEvent::Kind::RunAborted
+                                 ? QStringLiteral("Turn stopped")
+                                 : QStringLiteral("Turn finished");
+                statusBarWidget.setStatus(idleStatus);
                 compositor.render();
                 break;
             case QSocAgentRuntimeEvent::Kind::UserStatusLine:
@@ -434,7 +462,8 @@ bool QSocCliWorker::runAgentClientLoop(
                 compositor.invalidate();
                 break;
             case QSocAgentRuntimeEvent::Kind::InputPrediction:
-                if (!running && inputMonitor.getInputBuffer().isEmpty()
+                if (!running && !searching && !focus.active()
+                    && inputMonitor.getInputBuffer().isEmpty()
                     && compositor.currentFocus() == QTuiCompositor::FocusOwner::Input) {
                     ghost = event.text;
                     inputWidget.setGhostText(ghost);
@@ -442,13 +471,9 @@ bool QSocCliWorker::runAgentClientLoop(
                 }
                 break;
             case QSocAgentRuntimeEvent::Kind::Retrying:
+                statusBarWidget.resetProgress();
                 statusBarWidget.setStatus(
-                    QString("Retrying (%1/%2)").arg(event.attempt).arg(event.maxAttempts));
-                compositor.invalidate();
-                break;
-            case QSocAgentRuntimeEvent::Kind::Stuck:
-                statusBarWidget.setStatus(
-                    QString("Working [%1s no progress]").arg(event.elapsedSeconds));
+                    QSocTurnStatus::retry(event.attempt, event.maxAttempts, event.text));
                 compositor.invalidate();
                 break;
             case QSocAgentRuntimeEvent::Kind::QueuedRequest:
@@ -463,11 +488,13 @@ bool QSocCliWorker::runAgentClientLoop(
                 running = event.text != "Ready";
                 if (!running)
                     dismissInterrupt();
-                if (running)
+                if (running) {
+                    clearSuggestion();
                     statusBarWidget.startTimers();
-                else
+                } else {
                     statusBarWidget.stopTimers();
-                statusBarWidget.setStatus(event.text);
+                }
+                statusBarWidget.setStatus(running ? event.text : idleStatus);
                 compositor.render();
                 break;
             case QSocAgentRuntimeEvent::Kind::Tokens:
@@ -480,6 +507,8 @@ bool QSocCliWorker::runAgentClientLoop(
                 compositor.render();
                 break;
             case QSocAgentRuntimeEvent::Kind::SessionResumed:
+                idleStatus = QStringLiteral("Ready");
+                clearSuggestion();
                 if (event.json.is_object() && event.json.contains("messages")
                     && event.json.contains("input") && event.json["input"].is_string())
                     inputMonitor.setInputBuffer(
@@ -638,7 +667,11 @@ bool QSocCliWorker::runAgentClientLoop(
         if (reply.contains("error") || result.contains("handled") || result.contains("final_text")) {
             running = false;
             dismissInterrupt();
-            statusBarWidget.setStatus("Ready");
+            if (reply.contains("error"))
+                idleStatus = QStringLiteral("Request failed");
+            else if (result.contains("final_text"))
+                idleStatus = QSocTurnStatus::outcome(result);
+            statusBarWidget.setStatus(idleStatus);
             statusBarWidget.stopTimers();
         }
         compositor.render();
@@ -653,8 +686,7 @@ bool QSocCliWorker::runAgentClientLoop(
             compositor.invalidate();
             return;
         }
-        ghost.clear();
-        inputWidget.setGhostText({});
+        clearSuggestion();
         inputWidget.setText(text);
         inputWidget.setCursorPos(inputMonitor.getCursorPos());
         completionTimer.stop();
@@ -741,6 +773,17 @@ bool QSocCliWorker::runAgentClientLoop(
             mainLoop.quit();
             return;
         }
+        if (!leadingSpace
+            && (trimmed == "/details" || trimmed == "/details on" || trimmed == "/details off")) {
+            hideCompletion();
+            if (trimmed == "/details")
+                compositor.contentView().toggleToolDetails();
+            else
+                compositor.contentView().setToolDetailsVisible(trimmed == "/details on");
+            compositor.invalidate();
+            compositor.render();
+            return;
+        }
         if (!leadingSpace && trimmed == "/figures") {
             hideCompletion();
             compositor.dismissTopBanner();
@@ -802,8 +845,11 @@ bool QSocCliWorker::runAgentClientLoop(
             compositor.render();
             return;
         }
-        statusBarWidget.setStatus(running ? "Queued" : "Reasoning");
-        statusBarWidget.startTimers();
+        clearSuggestion();
+        if (!running) {
+            statusBarWidget.setStatus(QStringLiteral("Reasoning"));
+            statusBarWidget.startTimers();
+        }
         if (client.hasCapability("submit")) {
             send("submit", {{"input", expanded}});
         } else {
@@ -989,6 +1035,7 @@ bool QSocCliWorker::runAgentClientLoop(
         &compositor,
         [&](bool enabled) { tasks.setHistoryVisible(enabled); });
     const auto focusOn = [&](const QString &id) {
+        clearSuggestion();
         focus.enter(id);
         compositor.render();
     };
@@ -1000,6 +1047,7 @@ bool QSocCliWorker::runAgentClientLoop(
         if (!focus.enabled())
             return;
         tasks.refresh();
+        clearSuggestion();
         const QString next = QSocAgentFocus::cycle(focus.target(), tasks.listAll(), direction);
         if (next.isEmpty())
             focus.leave();
@@ -1049,8 +1097,12 @@ bool QSocCliWorker::runAgentClientLoop(
             return true;
         }
         if ((key == Qt::Key_Return || key == '\r' || key == '\n')
-            && inputMonitor.getInputBuffer().isEmpty() && !ghost.isEmpty() && !searching) {
+            && inputMonitor.getInputBuffer().isEmpty() && !ghost.isEmpty() && !searching && !running
+            && !focus.active()) {
             QTimer::singleShot(0, &inputMonitor, [&, accepted = ghost] {
+                if (ghost != accepted || running || searching || focus.active()
+                    || !inputMonitor.getInputBuffer().isEmpty())
+                    return;
                 inputMonitor.insertText(accepted);
                 inputMonitor.submitNow();
             });

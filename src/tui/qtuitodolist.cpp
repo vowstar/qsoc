@@ -3,12 +3,14 @@
 
 #include "tui/qtuitodolist.h"
 
+#include <QSet>
+
 #include <algorithm>
 
 int QTuiTodoList::lineCount() const
 {
-    if (visible && !planRows_.isEmpty())
-        return 2;
+    if (visible && !plan_.heading.isEmpty())
+        return plan_.detail.isEmpty() ? 1 : 2;
     if (!visible || items.isEmpty()) {
         return 0;
     }
@@ -17,47 +19,32 @@ int QTuiTodoList::lineCount() const
 
 void QTuiTodoList::render(QTuiScreen &screen, int startY, int width)
 {
-    if (!planRows_.isEmpty()) {
-        int     total = 0, done = 0;
-        QString current, problem;
-        for (const auto &row : planRows_) {
-            if (row.id == "error") {
-                problem = row.summary;
-                continue;
-            }
-            ++total;
-            if (row.status == QSocTask::Status::Completed)
-                ++done;
-            if (current.isEmpty() && row.status == QSocTask::Status::Running)
-                current = row.label + QStringLiteral(" | ") + row.summary;
+    if (!plan_.heading.isEmpty()) {
+        QString       heading = plan_.heading.size() <= width ? plan_.heading : plan_.compact;
+        const QString hint    = QStringLiteral(" | Ctrl+B");
+        if (heading.size() + hint.size() <= width)
+            heading += hint;
+        const auto color = plan_.error              ? QTuiFgColor::Yellow
+                           : plan_.detail.isEmpty() ? QTuiFgColor::Green
+                                                    : QTuiFgColor::Default;
+        screen.putString(0, startY, QTuiText::truncate(heading, width), false, false, false, color);
+        if (plan_.detail.isEmpty())
+            return;
+
+        QString detail = plan_.detail;
+        if (!plan_.blocker.isEmpty()) {
+            const int room = width - QTuiText::visualWidth(plan_.blocker) - 3;
+            if (room >= 24)
+                detail = QTuiText::truncate(detail, room) + QStringLiteral(" | ") + plan_.blocker;
         }
-        const QString summary = total
-                                    ? QStringLiteral("Plan: %1/%2 items done").arg(done).arg(total)
-                                    : QStringLiteral("Plan needs attention");
-        screen.putString(
-            0,
-            startY,
-            QTuiText::truncate(summary, width),
-            false,
-            false,
-            false,
-            problem.isEmpty() ? QTuiFgColor::Green : QTuiFgColor::Yellow);
-        const QString detail
-            = !problem.isEmpty() ? problem
-              : current.isEmpty()
-                  ? (done == total
-                         ? QStringLiteral("All listed items done | Ctrl+B details")
-                         : QStringLiteral(
-                               "Ctrl+B tasks | Ready and waiting items remain in the plan"))
-                  : current;
         screen.putString(
             0,
             startY + 1,
             QTuiText::truncate(detail, width),
             false,
-            true,
             false,
-            problem.isEmpty() ? QTuiFgColor::Default : QTuiFgColor::Red);
+            false,
+            plan_.error ? QTuiFgColor::Red : QTuiFgColor::Default);
         return;
     }
     /* Build display list: active first, then in_progress, then pending, then done.
@@ -112,16 +99,77 @@ void QTuiTodoList::render(QTuiScreen &screen, int startY, int width)
 
 void QTuiTodoList::setPlanRows(const QList<QSocTask::Row> &rows)
 {
-    planRows_.clear();
-    bool planned = false;
+    plan_ = {};
+    QSet<QString> completed;
+    int           total = 0;
     for (const auto &row : rows) {
         if (row.kind != QSocTask::Kind::Todo)
             continue;
-        planRows_.append(row);
-        planned |= !row.planId.isEmpty() || row.id == "error";
+        if (row.id == "error") {
+            plan_.heading = plan_.compact = QStringLiteral("Plan needs attention");
+            plan_.detail                  = row.summary;
+            plan_.error                   = true;
+            return;
+        }
+        if (row.planId.isEmpty())
+            continue;
+        ++total;
+        if (row.status == QSocTask::Status::Completed)
+            completed.insert(row.id);
     }
-    if (!planned)
-        planRows_.clear();
+    if (!total)
+        return;
+
+    const QString count = QStringLiteral("%1/%2").arg(completed.size()).arg(total);
+    if (completed.size() == total) {
+        plan_.heading = QStringLiteral("Plan complete ") + count;
+        plan_.compact = QStringLiteral("Plan complete");
+        return;
+    }
+
+    int     ready = 0, blocked = 0, marked = 0;
+    QString pending, blockedTitle;
+    for (const auto &row : rows) {
+        if (row.kind != QSocTask::Kind::Todo || row.planId.isEmpty())
+            continue;
+        if (row.status == QSocTask::Status::Running) {
+            ++marked;
+            if (marked == 1)
+                plan_.detail = QStringLiteral("#%1 marked in progress | %2").arg(row.id, row.label);
+        }
+        if (row.status != QSocTask::Status::Pending)
+            continue;
+        const auto missing
+            = std::find_if(row.dependsOn.cbegin(), row.dependsOn.cend(), [&](const QString &id) {
+                  return !completed.contains(id);
+              });
+        if (missing == row.dependsOn.cend()) {
+            ++ready;
+            if (ready == 1)
+                pending = QStringLiteral("Pending #%1 | %2").arg(row.id, row.label);
+            continue;
+        }
+        ++blocked;
+        if (blocked == 1) {
+            plan_.blocker = QStringLiteral("#%1 needs #%2").arg(row.id, *missing);
+            blockedTitle  = row.label;
+        }
+    }
+    if (plan_.detail.isEmpty())
+        plan_.detail = pending;
+    if (plan_.detail.isEmpty() && blocked) {
+        plan_.detail = plan_.blocker + QStringLiteral(" | ") + blockedTitle;
+        plan_.blocker.clear();
+    }
+    QStringList counts;
+    if (ready)
+        counts.append(QStringLiteral("%1 ready").arg(ready));
+    if (blocked)
+        counts.append(QStringLiteral("%1 blocked").arg(blocked));
+    if (marked)
+        counts.append(QStringLiteral("%1 marked").arg(marked));
+    plan_.heading = QStringLiteral("Plan %1 done | ").arg(count) + counts.join(" | ");
+    plan_.compact = count + QLatin1Char(' ') + counts.join(QLatin1Char(' '));
 }
 
 void QTuiTodoList::setItems(const QList<TodoItem> &items)
@@ -188,7 +236,7 @@ void QTuiTodoList::clearDone()
 void QTuiTodoList::clearAll()
 {
     items.clear();
-    planRows_.clear();
+    plan_        = {};
     activeTodoId = -1;
 }
 

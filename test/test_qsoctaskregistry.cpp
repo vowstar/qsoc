@@ -132,10 +132,76 @@ private slots:
         QString text;
         for (int x = 0; x < 80; ++x)
             text += screen.at(x, 0).text();
-        QVERIFY(text.contains("Plan: 1/2 items done"));
+        QVERIFY(text.contains("Plan 1/2 done"));
         QCOMPARE(widget.lineCount(), 2);
         widget.setVisible(false);
         QCOMPARE(widget.lineCount(), 0);
+    }
+
+    void planSummaryDistinguishesPendingFromActiveWork()
+    {
+        QTuiTodoList widget;
+        const auto   renderPlan = [&](const QList<QSocTask::Row> &rows, int width = 60) {
+            widget.setPlanRows(rows);
+            QTuiScreen screen(width, 2);
+            widget.render(screen, 0, width);
+            QString text;
+            for (int y = 0; y < 2; ++y)
+                for (int x = 0; x < width; ++x)
+                    text += screen.at(x, y).text();
+            return text;
+        };
+        auto waiting      = makeRow("1", QSocTask::Status::Pending);
+        waiting.kind      = QSocTask::Kind::Todo;
+        waiting.planId    = "session";
+        waiting.dependsOn = {"2"};
+        waiting.summary   = "Waiting for #2";
+        auto ready        = waiting;
+        ready.id          = "2";
+        ready.label       = "Run checks";
+        ready.dependsOn   = {"3"};
+        ready.summary     = "Ready";
+        auto done         = ready;
+        done.id           = "3";
+        done.dependsOn.clear();
+        done.status        = QSocTask::Status::Completed;
+        const QString text = renderPlan({waiting, ready, done});
+        QVERIFY(text.contains("Plan 1/3 done | 1 ready | 1 blocked"));
+        QVERIFY(text.contains("Pending #2 | Run checks"));
+        QVERIFY(text.contains("#1 needs #2"));
+        QVERIFY(!text.contains("In progress"));
+        QVERIFY(!text.contains("Ready #"));
+        QVERIFY(text.contains("Ctrl+B"));
+        QVERIFY(renderPlan({ready, done}).contains("Pending #2 | Run checks"));
+        QVERIFY(renderPlan({waiting}).contains("#1 needs #2"));
+        waiting.summary   = "Ready";
+        waiting.dependsOn = {"3", "2"};
+        ready.label       = QString(80, QChar('x'));
+        const auto narrow = renderPlan({waiting, ready, done}, 24);
+        QVERIFY(narrow.contains("1/3 1 ready 1 blocked"));
+        QVERIFY(narrow.contains("Pending #2"));
+        QVERIFY(renderPlan({waiting, ready, done}).contains("#1 needs #2"));
+        auto unblocked     = ready;
+        unblocked.status   = QSocTask::Status::Completed;
+        const auto updated = renderPlan({waiting, unblocked, done});
+        QVERIFY(updated.contains("2/3 done | 1 ready"));
+        QVERIFY(!updated.contains("blocked"));
+        auto running      = ready;
+        running.id        = "4";
+        running.status    = QSocTask::Status::Running;
+        running.summary   = "In progress";
+        const auto marked = renderPlan({ready, running, done});
+        QVERIFY(marked.contains("#4 marked in progress"));
+        QVERIFY(marked.contains("1 ready | 1 marked"));
+        QVERIFY(!marked.contains("Running"));
+        auto error    = waiting;
+        error.id      = "error";
+        error.status  = QSocTask::Status::Failed;
+        error.summary = "Cyclic dependency";
+        QVERIFY(renderPlan({error, running}).contains("Cyclic dependency"));
+        QVERIFY(renderPlan({done}).contains("Plan complete 1/1 | Ctrl+B"));
+        QVERIFY(renderPlan({done}, 14).contains("Plan complete"));
+        QCOMPARE(widget.lineCount(), 1);
     }
 
     void dependencyGraphReturnsThroughDetailAndList()

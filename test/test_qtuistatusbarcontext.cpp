@@ -12,6 +12,91 @@ class Test : public QObject
     Q_OBJECT
 
 private slots:
+    void quietPhaseShowsElapsedTime()
+    {
+        QCOMPARE(QTuiStatusBar::formatActivity("Reasoning", 59, -1, 50), QString("Reasoning"));
+        QCOMPARE(
+            QTuiStatusBar::formatActivity("Reasoning", 60, -1, 50),
+            QString("Reasoning · waiting 1:00"));
+        QCOMPARE(
+            QTuiStatusBar::formatActivity("Responding", 121, -1, 50),
+            QString("Responding · waiting 2:01"));
+        QCOMPARE(
+            QTuiStatusBar::formatActivity("Retrying (2/3)", 180, -1, 50),
+            QString("Retrying (2/3) · waiting 3:00"));
+        QCOMPARE(
+            QTuiStatusBar::formatActivity("bash", 61, 125, 50), QString("bash 2:05 · quiet 1:01"));
+        QCOMPARE(QTuiStatusBar::formatActivity("bash", 0, 126, 50), QString("bash 2:06"));
+    }
+
+    void narrowActivityKeepsPhase()
+    {
+        QCOMPARE(QTuiStatusBar::formatActivity("Reasoning", 120, -1, 16), QString("Reasoning 2:00"));
+        QCOMPARE(QTuiStatusBar::formatActivity("bash", 125, 300, 16), QString("bash quiet 2:05"));
+        QTuiStatusBar bar;
+        bar.startTimers();
+        bar.setTaskCount(3);
+        bar.setTaskAlert(true);
+        bar.setStatus("Retrying (2/3)");
+        QTuiScreen screen(24, 1);
+        bar.render(screen, 0, 24);
+        QString line;
+        for (int x = 0; x < 24; ++x)
+            line += screen.at(x, 0).text();
+        QVERIFY(line.contains("Retrying (2/3)"));
+        QVERIFY(line.contains(">3"));
+        QVERIFY(screen.at(20, 0).inverted);
+        QTuiScreen tiny(12, 1);
+        bar.setStatus("Reasoning");
+        bar.render(tiny, 0, 12);
+        QString phase;
+        for (int x = 0; x < 12; ++x)
+            phase += tiny.at(x, 0).text();
+        QCOMPARE(phase.trimmed(), QString("Reasoning"));
+    }
+
+    void runningCommandPreview_data()
+    {
+        QTest::addColumn<QString>("command");
+        QTest::addColumn<QString>("preview");
+        QTest::newRow("wrapper and pipeline") << QStringLiteral(
+            "cd output && bash ../scripts/run.sh timeout 400 python check.py | tail")
+                                              << QStringLiteral("python check.py | tail");
+        QTest::newRow("quoted directory")
+            << QStringLiteral("cd 'build directory' && timeout 1.5m make check")
+            << QStringLiteral("make check");
+        QTest::newRow("literal text")
+            << QStringLiteral("echo 'timeout 30 make'") << QStringLiteral("echo 'timeout 30 make'");
+        QTest::newRow("ordinary script") << QStringLiteral("bash scripts/setup.sh test")
+                                         << QStringLiteral("bash scripts/setup.sh test");
+    }
+
+    void runningCommandPreview()
+    {
+        QFETCH(QString, command);
+        QFETCH(QString, preview);
+        QTuiStatusBar bar;
+        bar.startTimers();
+        bar.toolCalled("bash", command);
+        bar.resetProgress();
+        QCOMPARE(bar.getLastToolDetail(), command);
+        const auto render = [&] {
+            QTuiScreen screen(80, 1);
+            bar.render(screen, 0, 80);
+            QString text;
+            for (int x = 0; x < 80; ++x)
+                text += screen.at(x, 0).text();
+            return text;
+        };
+        const QString            status = render();
+        const QRegularExpression expected(
+            QStringLiteral("bash [0-9]+s ") + QRegularExpression::escape(preview));
+        QVERIFY2(expected.match(status).hasMatch(), qPrintable(status));
+        bar.setStatus("Reasoning");
+        QVERIFY(!render().contains(preview));
+        QVERIFY(bar.getLastToolDetail().isEmpty());
+    }
+
     void testHiddenWhenNoData()
     {
         /* No usage or no budget hides the chip entirely. */

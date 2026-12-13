@@ -19,6 +19,7 @@ LLM tool calling to execute multi-step workflows through natural language.
     [`--max-tokens <n>`], [Maximum context tokens (default: 128000)],
     [`--max-turns <n>`],
     [Stop a `-q` query after _n_ agentic turns and exit with status 1.
+     Streaming transport retries do not consume another turn.
      Only valid with `-q`. Without it a turn runs until the model finishes
      or is interrupted],
     [`--temperature <n>`], [LLM temperature 0.0--1.0 (default: 0.2)],
@@ -53,6 +54,44 @@ qsoc agent --effort high
 qsoc agent --continue
 qsoc agent --resume abc123
 ```
+
+After 60 seconds without output, the status bar shows how long the current
+phase has been waiting. A running tool shows its elapsed time and how long
+it has been quiet. A retry shows the attempt number and, when available,
+the HTTP status or timeout. Waiting does not send another prompt or change
+the network timeout. The shell preview omits a leading directory change
+and common timeout wrappers.
+
+`Turn finished` means the current request ended. Check the plan above it
+for remaining work. `Turn stopped` and `Turn failed` identify interrupted
+and failed requests. The transcript keeps the error details.
+`Waiting for input` accompanies an interactive request.
+
+If a local background shell
+is silent for at least 45 seconds across three checks and its output ends in an interactive prompt,
+QSoC notifies the owning agent once. New output or termination withdraws
+the pending alert. Set `agent.auto_status_check: false` to keep these alerts
+in the task view only.
+
+The terminal groups consecutive successful shell commands, file reads, searches,
+and other recognized queries into one line. Pending calls, file edits, figures,
+and replies stay separate. Click a group to focus it, then click again to
+expand it. `Ctrl+Y` copies the full collapsed group.
+
+Use `/details` to toggle the focused block or, without a selection, the latest
+visible tool block in the transcript. `/details on` shows full tool output,
+including future calls. `/details off` restores the compact view.
+
+Long shell output shows the last three lines after twelve lines during
+execution. Completed routine results use an eight-line threshold.
+The preview keeps recognized shell errors and failed checks visible even
+when the shell exits successfully. Examples include `BEST None`, a line
+reading `passed: false`, and a JSON report with a top-level boolean
+`passed` set to `false`. The warning leaves the exit code unchanged.
+Consecutive identical diagnostics with the same outcome share one count.
+Expand the group and then the individual call to inspect the full output.
+When replaying four or more consecutive short automatic status exchanges,
+QSoC keeps the first and last visible. Expand the folded block to read the rest.
 
 === Single Query Mode
 <agent-single-query>
@@ -643,7 +682,7 @@ terminal width show the complete source instead of a partial diagram.
 
 Closed `svg` code fences, `write_file` on an `.svg` path, and `show_figure`
 draw the figure inline on terminals that can show images. The source of a fence
-folds to one line, and `Tab` on the focused block shows it again. `var(--fg)`, `--muted`,
+folds to one line, and clicking the focused block shows it again. `var(--fg)`, `--muted`,
 `--border`, `--surface`, `--accent`, `--success`, `--warning`, `--error`, and
 `--c1` through `--c6` follow the terminal background. Scripts, animation,
 embedded documents, and external references are not drawn. A figure that cannot
@@ -666,7 +705,10 @@ header that names an ordered axis such as time, step, or version gives a line
 chart. One percentage column that sums to about 100, in at most six rows, gives
 a pie chart, and any other table gets a bar chart. The table stays as text.
 `QSOC_NO_TABLE_CHARTS` turns this off. `/figures` lists the session's images and
-charts.
+charts. At the bottom of the transcript, a new image folds earlier
+previews to their captions. While you scroll up, folding pauses.
+Select an image with `/figures` or click its focused caption to keep
+it expanded until you fold it or the preview budget releases it.
 
 When the image budget releases a preview, its filename, dimensions, and file link
 remain in the transcript and terminal scrollback.
@@ -686,7 +728,9 @@ While the agent is executing, *Enter* submits input for the next iteration and
 `n`, or *Ctrl+C* closes the confirmation and keeps the operation running.
 The input draft is preserved. Closing a task panel or child view never interrupts
 the main operation. *Ctrl+C* on the main view remains a direct interrupt.
-Queued input waits below the transcript and enters
+A `[Suggestion]` is unsent. Press *Tab* to edit it or *Enter* to send it.
+Typing replaces the suggestion with your draft. Input marked `[Queued]`
+waits below the transcript and enters
 it as a separate prompt when the agent reads it. With queued input, the agent
 stops the current step and continues with that input; otherwise it stops the
 run. Conversation history and completed tool results are preserved. The active
@@ -765,6 +809,10 @@ The agent provides the following tools through natural language:
   removes the local job record after the active wait finishes; cancelling a
   wait leaves a running job tracked. A non-positive wait timeout selects the
   60-second default. Stopping a managed job stops its process group.
+  On Linux with procfs child lists and process descriptors, a stop request
+  also targets descendants still identifiable under the shell when the
+  request starts, even if they changed process groups. Children already
+  reparented outside the shell's tree may keep running.
   Terminate requests a graceful stop and force-kills after five seconds; a
   process that does not stop remains tracked. A background or timed-out job
   that writes more than `max_output` bytes (default 5 MB) is killed; a
@@ -1227,6 +1275,8 @@ The context budget is the smaller of `agent.max_tokens` and the model's context 
 
 qsoc checks the thresholds before each model request in a turn and again at the prompt after a turn. A turn continues its task after a compaction.
 
+During a turn, `Σ ↑input ↓output` shows cumulative token estimates across requests, including cached input and tool calls. The output estimate includes streamed text and grows to the reported output count when that count is higher.
+
 The status bar shows the context use as `[ctx N%]`. In the last 15 points before the summary threshold it reads `N% to compact`. It reads `over threshold` while the context stays above the threshold, for example when no compaction could make the history smaller. `≈` before the percentage marks a value that includes tokens counted locally with the model's `tokenizer` setting (@llm-token-counting). Compaction can start before the chip reaches a threshold.
 
 #figure(
@@ -1274,7 +1324,14 @@ qsoc uses the new history only when it is smaller and fits within 90% of the con
 
 When the provider rejects a request as too long, qsoc compacts and sends the request again. A generic HTTP 413 or an image-size error does not start this. If the summary request fails here, qsoc uses a mechanical summary: the previous summary, the latest user request, and one shortened line per older message. It prints the reason in one dim line and the turn continues. A cancelled compaction does not fall back. At the thresholds and with `/compact`, a failed summary leaves the history unchanged. A conversation too large for one summary request always gets the mechanical summary.
 
+During a streaming turn, the status bar shows `Compacting` while the summary
+request runs. If it fails, automatic summaries pause for five minutes within
+that turn. A new turn, `/compact`, or context pressure above 90% of the
+effective window can trigger an earlier attempt.
+
 === Streaming Request Recovery
+
+QSoC reports exhausted credit, billing errors, and explicit spending limits immediately. It does not retry these failures.
 
 QSoC retries temporary connection errors, timeouts, and provider overload before a reply starts. The wait increases after each retry and honors the provider's `Retry-After`. Exact reasoning loops and empty replies get one retry with a short instruction to complete the next step. Network retries and input compaction carry this instruction until the step finishes. QSoC keeps the selected model and effort.
 
@@ -1968,7 +2025,11 @@ The four `todo_*` tools keep their names and existing arguments. New todos belon
 
 Imported cyclic graphs stay readable and show the cycle. Remove dependency edges to repair them, including one cycle at a time. A failed read or unsupported metadata never becomes an empty list that a later update overwrites.
 
-The todo area shows the current plan's completed-item count and active task. This count measures listed items, not elapsed time or overall goal completion. Completed items remain in the plan after temporary display rows expire. *Ctrl+T* hides or shows this area.
+The plan shows how many items are done, ready, blocked or marked in progress.
+Ready means the recorded dependencies are complete. A blocked item shows its
+first unmet dependency. A task marked in progress can outlast a turn.
+`Plan complete` means all listed items are checked off. *Ctrl+T* hides or
+shows this area.
 
 *Ctrl+B* opens the existing task panel. Press `g` to view todo dependencies, then Enter for the selected todo's details. Esc returns through the graph and list. A narrow or large graph falls back to a dependency list or nearby tasks. The list still contains the full plan. `x` stops executions and does not delete todos.
 
@@ -2054,7 +2115,7 @@ The progress range estimates work completed, not confidence or acceptance.
 Set `agent.task_estimates: false` to disable evaluation. The `e` key only changes visibility.
 
 Tool output stays attached to its invocation when messages arrive between output chunks.
-Local foreground bash output appears while the command runs. Its exit status controls the result marker, independently of printed text.
+Local foreground bash output appears while the command runs. The shell exit status determines success. A successful command that prints a traceback, native stack frames, or a recognized error message stays visible with a `Check output` marker. When piping a check through `tail` or `tee`, use `set -o pipefail` to preserve a failure earlier in the pipeline.
 Background launches show a dispatched marker. Check their task rows for execution results.
 
 === Notifications and Wake

@@ -3,6 +3,7 @@
 
 #include "qsoc_test.h"
 #include "tui/qtuiinputline.h"
+#include "tui/qtuiqueuedlist.h"
 #include "tui/qtuiscreen.h"
 #include "tui/qtuiwidget.h"
 
@@ -149,6 +150,60 @@ private slots:
         line.render(screen, 0, 40);
 
         QCOMPARE(rowOf(screen, 0, 40).trimmed(), QStringLiteral("> type something"));
+    }
+
+    void suggestionIsSeparateFromTheDraft()
+    {
+        QTuiInputLine line;
+        line.setPlaceholder(QStringLiteral("type something"));
+        line.setGhostText(QStringLiteral("run tests"));
+        QTuiScreen screen(64, 3);
+        line.render(screen, 0, 64);
+        QCOMPARE(
+            rowOf(screen, 0, 64).trimmed(),
+            QStringLiteral("> [Suggestion] run tests  Tab edit · Enter send"));
+        QVERIFY(screen.at(2, 0).bold);
+        QVERIFY(screen.at(15, 0).dim);
+        QVERIFY(line.getText().isEmpty());
+        QCOMPARE(line.cursorColumn(), 2);
+        line.setText(QStringLiteral("run tests"));
+        line.render(screen, 1, 64);
+        QCOMPARE(rowOf(screen, 1, 64).trimmed(), QStringLiteral("> run tests"));
+        QVERIFY(!screen.at(2, 1).dim);
+        line.setSearchMode(true, QStringLiteral("run"), QStringLiteral("run tests"), false);
+        line.render(screen, 2, 64);
+        QVERIFY(!rowOf(screen, 2, 64).contains(QStringLiteral("Suggestion")));
+    }
+
+    void narrowSuggestionKeepsTheLabel()
+    {
+        QTuiInputLine line;
+        line.setGhostText(QStringLiteral("继续执行下一步"));
+        QTuiScreen screen(22, 1);
+        line.render(screen, 0, 22);
+        QCOMPARE(rowOf(screen, 0, 22), QStringLiteral("> [Suggestion] 继续..."));
+        QCOMPARE(line.lineCount(), 1);
+    }
+
+    void queuedMessagesShowPositionAndRemainRemovable()
+    {
+        QTuiQueuedList queue;
+        const QString  request = QStringLiteral("run\ntests");
+        queue.addRequest(request);
+        QTuiScreen screen(40, 4);
+        queue.render(screen, 0, 40);
+        QCOMPARE(rowOf(screen, 0, 40).trimmed(), QStringLiteral("[Queued] run tests"));
+        queue.addRequest(QStringLiteral("review"));
+        queue.addRequest(QStringLiteral("check"));
+        queue.addRequest(QStringLiteral("report"));
+        QCOMPARE(queue.lineCount(), 3);
+        queue.render(screen, 1, 40);
+        QCOMPARE(rowOf(screen, 1, 40).trimmed(), QStringLiteral("[Queued 2/4] review"));
+        QCOMPARE(rowOf(screen, 3, 40).trimmed(), QStringLiteral("[Queued 4/4] report"));
+        queue.removeRequest(request);
+        QTuiScreen next(40, 3);
+        queue.render(next, 0, 40);
+        QCOMPARE(rowOf(next, 0, 40).trimmed(), QStringLiteral("[Queued 1/3] review"));
     }
 
     void scrollKeepsLastVisibleLines()

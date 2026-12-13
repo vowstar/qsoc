@@ -53,8 +53,16 @@ public:
     static constexpr int MAX_VISIBLE = 5;
 
 private:
-    QList<TodoItem>          items;
-    QList<QSocTask::Row>     planRows_;
+    QList<TodoItem> items;
+    struct PlanSummary
+    {
+        QString heading;
+        QString compact;
+        QString detail;
+        QString blocker;
+        bool    error = false;
+    };
+    PlanSummary              plan_;
     int                      activeTodoId = -1;
     int                      animFrame    = 0;
     bool                     visible      = true;

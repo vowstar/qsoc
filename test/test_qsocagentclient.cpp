@@ -3,6 +3,7 @@
 
 #include "agent/client/qsocagentdaemonclient.h"
 #include "agent/protocol/qsocagentprotocol.h"
+#include "cli/qsocturnstatus.h"
 #include "common/qsoclocalendpoint.h"
 #include "qsoc_test.h"
 
@@ -19,6 +20,27 @@ class Test : public QObject
     Q_OBJECT
 
 private slots:
+    void turnResultDoesNotClaimPlanCompletion()
+    {
+        QCOMPARE(QSocTurnStatus::outcome({{"final_text", "Done"}}), QStringLiteral("Turn finished"));
+        QCOMPARE(QSocTurnStatus::outcome({{"aborted", true}}), QStringLiteral("Turn stopped"));
+        QCOMPARE(QSocTurnStatus::outcome({{"error", true}}), QStringLiteral("Turn failed"));
+        QCOMPARE(
+            QSocTurnStatus::outcome({{"persisted", false}}),
+            QStringLiteral("Turn ended · not saved"));
+    }
+
+    void retryReasonOmitsProviderText()
+    {
+        QCOMPARE(
+            QSocTurnStatus::retry(1, 3, "[HTTP 503] timeout with details"),
+            QStringLiteral("Retrying (1/3) · HTTP 503"));
+        QCOMPARE(
+            QSocTurnStatus::retry(2, 3, "Request timed out"),
+            QStringLiteral("Retrying (2/3) · timeout"));
+        QCOMPARE(QSocTurnStatus::retry(1, 1, "Unexpected reply"), QStringLiteral("Retrying (1/1)"));
+    }
+
     void fragmentedGreetingAndRoundTrip()
     {
         QTemporaryDir directory;

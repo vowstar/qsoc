@@ -20,6 +20,9 @@ public:
     void render(QTuiScreen &screen, int startY, int width) override;
 
     void setStatus(const QString &status);
+    /** A negative tool duration denotes a non-tool phase. */
+    static QString formatActivity(
+        const QString &phase, qint64 quietSeconds, qint64 toolSeconds, int width);
     void toolCalled(const QString &toolName, const QString &detail = QString());
     void updateTokens(qint64 input, qint64 output);
     /**
@@ -105,6 +108,7 @@ private:
     int           dotIndex      = 0;
     int           toolCallCount = 0;
     QString       lastToolDetail;
+    QString       toolPreview;
     qint64        inputTokens  = 0;
     qint64        outputTokens = 0;
     QString       effortLevel;
@@ -114,6 +118,7 @@ private:
     bool          remoteUsable_ = true;
     bool          userWatching_ = true;
     QElapsedTimer stepTimer;
+    QElapsedTimer toolTimer;
     QElapsedTimer totalTimer;
     bool          running = false; /* true = agent executing, false = idle */
 
