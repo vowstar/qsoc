@@ -31,6 +31,7 @@ enum class QLLMStreamFailure : std::uint8_t {
     Other,
     Transient,
     RateLimited,
+    Billing,
     ThinkingLoop,
     EmptyResponse
 };

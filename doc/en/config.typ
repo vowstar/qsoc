@@ -344,7 +344,9 @@ the Anthropic API or a vLLM or SGLang server. `url` is the full
      Without an effort: no thinking fields, and `temperature`],
     [Thinking],
     [Shown as reasoning and stored with its signature. Signed and
-     redacted thinking is sent back unchanged in later requests],
+     redacted thinking is sent back unchanged in later requests.
+     With adaptive thinking on the Anthropic API for Claude 5.5, the
+     server skips blocks whose original conversation prefix has changed],
     [Prompt cache],
     [`cache_control` breakpoints on the last system block and on the
      last block of the last message],

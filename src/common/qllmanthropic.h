@@ -25,6 +25,7 @@ namespace QLLMAnthropic {
 
 /** @brief Value of the anthropic-version header sent on every request. */
 inline constexpr const char *apiVersion = "2023-06-01";
+bool                         supportsBlockBinding(const LLMModelConfig &endpoint);
 
 /** @brief Per-request options that are not part of the conversation. */
 struct RequestOptions

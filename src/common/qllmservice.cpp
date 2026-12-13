@@ -48,6 +48,7 @@ struct QLLMService::StreamState
     bool                        replyFinished      = false;
     bool                        transportFailed    = false;
     bool                        sawAssistantChoice = false;
+    bool                        onlyKeepalives     = true;
     bool                        firstStreamLine    = true;
     bool                        skipStreamLf       = false;
     json                        usage              = json::object();
@@ -108,7 +109,7 @@ QLLMStreamFailure classifyNetworkFailure(QNetworkReply::NetworkError error, int 
 {
     if (status == 429 || status == 503 || status == 529)
         return QLLMStreamFailure::RateLimited;
-    if (status >= 500 && status < 600)
+    if (status == 408 || (status >= 500 && status < 600))
         return QLLMStreamFailure::Transient;
     if (status >= 400)
         return QLLMStreamFailure::Other;
@@ -347,6 +348,55 @@ QString providerStreamError(const json &error)
     }
     message = message.trimmed();
     return message.isEmpty() ? QStringLiteral("LLM provider returned a streaming error") : message;
+}
+
+QLLMStreamFailure classifyOpenAIError(const json &event, const json &error)
+{
+    const auto status = event.value("status", json());
+    if (status.is_number_integer() && status >= 400 && status < 600)
+        return classifyNetworkFailure(QNetworkReply::NoError, status.get<int>());
+    if (!error.is_object())
+        return QLLMStreamFailure::Other;
+    const auto code = error.value("code", json());
+    const auto type = error.value("type", json());
+    if (code == "rate_limit_exceeded" || type == "rate_limit_error")
+        return QLLMStreamFailure::RateLimited;
+    if (code == "server_error" || type == "server_error")
+        return QLLMStreamFailure::Transient;
+    return QLLMStreamFailure::Other;
+}
+
+QString billingNotice(const json &error, int status = 0)
+{
+    const auto    code    = error.is_object() ? error.value("code", json()) : json();
+    const auto    type    = error.is_object() ? error.value("type", json()) : json();
+    const QString message = providerStreamError(error);
+    if (code == "credit_balance_exhausted" || code == "insufficient_balance"
+        || message.startsWith(QStringLiteral("You have no credits remaining"), Qt::CaseInsensitive)
+        || (status == 402
+            && message.contains(QStringLiteral("insufficient balance"), Qt::CaseInsensitive)))
+        return QStringLiteral("Credit balance exhausted. Check provider billing.");
+    if (code == "organization_spend_limit_exceeded" || code == "project_spend_limit_exceeded"
+        || code == "api_key_spend_limit_exceeded" || code == "organization_usage_limit_exceeded")
+        return QStringLiteral("Usage limit reached (%1). Check provider limits.")
+            .arg(QString::fromStdString(code.get<std::string>()));
+    if (code == "insufficient_quota" || type == "insufficient_quota")
+        return QStringLiteral("Quota exhausted. Check provider billing and limits.");
+    if (status == 402 || type == "billing_error" || code == "billing_error")
+        return QStringLiteral("Billing error. Check provider billing.");
+    return {};
+}
+
+QString httpBillingNotice(QNetworkReply *reply, const QByteArray &body)
+{
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (status != 402 && status != 429 && status != 400 && status != 403)
+        return {};
+    json payload;
+    if (body.size() <= 65536
+        && qllmJsonDepthAllowed(std::string_view(body.constData(), body.size()), 32))
+        payload = json::parse(body.constBegin(), body.constEnd(), nullptr, false);
+    return billingNotice(payload.contains("error") ? payload.at("error") : payload, status);
 }
 
 QString validateStreamChunk(const json &chunk)
@@ -1193,6 +1243,8 @@ QNetworkRequest QLLMService::prepareRequest(const LLMModelConfig &endpoint) cons
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     if (endpoint.api == LLMApi::AnthropicMessages) {
         request.setRawHeader("anthropic-version", QLLMAnthropic::apiVersion);
+        if (QLLMAnthropic::supportsBlockBinding(endpoint))
+            request.setRawHeader("anthropic-beta", "thinking-binding-controls-2026-08-01");
     }
 
     /* Auth header dispatch: empty or "Authorization" sends the
@@ -1263,11 +1315,11 @@ LLMResponse QLLMService::parseResponse(
     }
 
     if (reply->error() != QNetworkReply::NoError) {
-        response.success           = false;
-        response.errorMessage      = reply->errorString();
-        const QByteArray errorData = responseData.left(64 * 1024);
-        QSocConsole::warn() << "LLM API request failed:" << reply->errorString();
-        QSocConsole::warn() << "received error response:" << errorData;
+        response.success      = false;
+        response.errorMessage = httpBillingNotice(reply, responseData);
+        if (response.errorMessage.isEmpty())
+            response.errorMessage = reply->errorString();
+        QSocConsole::warn() << "LLM API request failed:" << response.errorMessage;
         return response;
     }
 
@@ -1674,7 +1726,8 @@ void QLLMService::sendChatCompletionStream(
         if (reply == nullptr) {
             return;
         }
-        if (readStreamReply(owner, active))
+        if (readStreamReply(owner, active)
+            && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() < 400)
             scheduleStreamConsumption(owner, active);
     });
 
@@ -1825,6 +1878,14 @@ void QLLMService::consumeStream(const QPointer<QLLMService> &owner, const Stream
     if (!isStreamActive(owner, state)) {
         return;
     }
+    if (result == ParseResult::TransportError && state->reply) {
+        const QString notice = httpBillingNotice(state->reply, state->buffer);
+        if (!notice.isEmpty()) {
+            state->terminalError = notice;
+            state->errorDetails  = {QLLMStreamFailure::Billing, -1};
+            state->buffer.clear();
+        }
+    }
     if (result == ParseResult::TransportError && !state->buffer.isEmpty()) {
         state->terminalError += "\n" + QString::fromUtf8(state->buffer);
         state->buffer.clear();
@@ -1841,6 +1902,14 @@ void QLLMService::consumeStream(const QPointer<QLLMService> &owner, const Stream
         return;
     }
     if (!state->sawAssistantChoice) {
+        const auto mime = state->reply->header(QNetworkRequest::ContentTypeHeader)
+                              .toString()
+                              .section(';', 0, 0)
+                              .trimmed();
+        if (result != ParseResult::Done && state->onlyKeepalives
+            && state->reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200
+            && mime.compare(QStringLiteral("text/event-stream"), Qt::CaseInsensitive) == 0)
+            state->errorDetails.kind = QLLMStreamFailure::Transient;
         failStream(owner, state, QStringLiteral("Malformed streaming response from LLM"));
         return;
     }
@@ -2004,6 +2073,11 @@ void QLLMService::drainStreamReply(const QPointer<QLLMService> &owner, const Str
 QLLMService::ParseResult QLLMService::processStreamBuffer(
     const QPointer<QLLMService> &owner, const StreamStatePtr &state)
 {
+    /* HTTP error bodies can themselves contain SSE data. Keep the transport status. */
+    if (state->transportFailed
+        && state->reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() >= 400)
+        return ParseResult::TransportError;
+
     const auto dispatchEvent = [&]() {
         QByteArray data = std::move(state->eventData);
         state->eventData.clear();
@@ -2058,6 +2132,8 @@ QLLMService::ParseResult QLLMService::processStreamBuffer(
         const qsizetype  separator = rawLine.indexOf(':');
         const QByteArray field     = separator < 0 ? rawLine : rawLine.left(separator);
         if (field != QByteArrayLiteral("data")) {
+            if (field != "event" && field != "id" && field != "retry")
+                state->onlyKeepalives = false;
             if (state->transportFailed)
                 state->terminalError += "\n" + QString::fromUtf8(rawLine);
             continue;
@@ -2083,6 +2159,7 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
     }
     /* Check for stream end */
     if (line == QByteArrayLiteral("[DONE]")) {
+        state->onlyKeepalives = false;
         return state->responsesRoute.isEmpty() && !state->anthropic ? ParseResult::Done
                                                                     : ParseResult::NeedMore;
     }
@@ -2100,6 +2177,23 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
         return ParseResult::Malformed;
     }
 
+    if (state->onlyKeepalives && (!chunk.is_object() || chunk.value("type", json()) != "ping"))
+        state->onlyKeepalives = false;
+    const auto &payload = chunk.is_object() && chunk.value("type", json()) == "response.failed"
+                                  && chunk.contains("response")
+                              ? chunk.at("response")
+                              : chunk;
+    if (payload.is_object()
+        && (payload.contains("error") || payload.value("type", json()) == "error")) {
+        const QString notice = billingNotice(
+            payload.contains("error") ? payload.at("error") : payload,
+            payload.value("status", json()) == 402 ? 402 : 0);
+        if (!notice.isEmpty()) {
+            state->terminalError = notice;
+            state->errorDetails  = {QLLMStreamFailure::Billing, -1};
+            return ParseResult::ProviderError;
+        }
+    }
     if (!state->responsesRoute.isEmpty())
         return parseResponsesEvent(owner, state, chunk);
     if (state->anthropic) {
@@ -2107,7 +2201,8 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
     }
 
     if (chunk.is_object() && chunk.contains("error") && !chunk["error"].is_null()) {
-        state->terminalError = providerStreamError(chunk["error"]);
+        state->terminalError     = providerStreamError(chunk["error"]);
+        state->errorDetails.kind = classifyOpenAIError(chunk, chunk["error"]);
         return ParseResult::ProviderError;
     }
 
@@ -2299,13 +2394,23 @@ QLLMService::ParseResult QLLMService::parseResponsesEvent(
                 if (type == "response.completed" && response.at("output").is_array()
                     && response.at("output").empty())
                     state->errorDetails.kind = QLLMStreamFailure::EmptyResponse;
+                if (type == "response.failed" && response.contains("error"))
+                    state->errorDetails.kind = classifyOpenAIError(event, response.at("error"));
                 state->terminalError = providerStreamError(state->responsesCompletion.at("error"));
                 return ParseResult::ProviderError;
             }
             return ParseResult::Done;
         }
         if (type == "error") {
-            state->terminalError = providerStreamError(event);
+            const auto  nested   = event.find("error");
+            const auto &error    = nested != event.end() && !nested->is_null() ? *nested : event;
+            state->terminalError = providerStreamError(error);
+            state->errorDetails.kind = classifyOpenAIError(event, error);
+            const auto status        = event.value("status", json());
+            if (state->errorDetails.kind == QLLMStreamFailure::RateLimited && status != 503
+                && status != 529) {
+                state->terminalError.prepend(QStringLiteral("[HTTP 429] "));
+            }
             return ParseResult::ProviderError;
         }
         if (type == "response.output_text.delta" || type == "response.refusal.delta") {
@@ -2683,9 +2788,11 @@ json QLLMService::sendChatCompletionTo(
         /* Only the wait timer aborts a reply that was not cancelled. */
         if (observation && reply->error() == QNetworkReply::OperationCanceledError)
             observation->finish(QLLMDiagnostics::Outcome::TimedOut);
-        const QString error = reply->error() == QNetworkReply::OperationCanceledError
-                                  ? QStringLiteral("timed out after %1 ms").arg(endpoint.timeout)
-                                  : reply->errorString();
+        QString error = httpBillingNotice(reply, wait.response->data);
+        if (error.isEmpty())
+            error = reply->error() == QNetworkReply::OperationCanceledError
+                        ? QStringLiteral("timed out after %1 ms").arg(endpoint.timeout)
+                        : reply->errorString();
         QSocConsole::warn() << "Endpoint" << endpoint.name << "failed:" << error;
         reply->deleteLater();
         if (stopToken.stop_requested()) {

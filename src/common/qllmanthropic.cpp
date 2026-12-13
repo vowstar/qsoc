@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <limits>
 #include <set>
+#include <QUrl>
 
 namespace QLLMAnthropic {
 
@@ -268,6 +269,14 @@ int defaultMaxTokens(const json &body, const LLMModelConfig &endpoint)
     return static_cast<int>(std::clamp<std::int64_t>(room, 1024, std::numeric_limits<int>::max()));
 }
 
+bool supportsBlockBinding(const LLMModelConfig &endpoint)
+{
+    return QUrl(endpoint.url).host() == QStringLiteral("api.anthropic.com")
+           && (endpoint.model.startsWith(QStringLiteral("claude-opus-5-5"))
+               || endpoint.model.startsWith(QStringLiteral("claude-sonnet-5-5"))
+               || endpoint.model.startsWith(QStringLiteral("claude-haiku-5-5")));
+}
+
 json buildRequest(
     const json           &messages,
     const json           &tools,
@@ -371,7 +380,9 @@ json buildRequest(
     if (options.effort.isEmpty()) {
         body["temperature"] = options.temperature;
     } else {
-        body["thinking"]      = {{"type", "adaptive"}};
+        body["thinking"] = {{"type", "adaptive"}};
+        if (supportsBlockBinding(endpoint))
+            body["thinking"]["block_binding"] = {{"prefix_mismatch_behavior", "drop_block"}};
         body["output_config"] = {{"effort", options.effort.toStdString()}};
     }
     body["stream"]     = options.stream;

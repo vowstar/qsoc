@@ -243,6 +243,25 @@ private slots:
         QVERIFY(!high.contains("temperature"));
     }
 
+    void adaptiveReplayAllowsChangedPrefix()
+    {
+        auto model  = endpoint();
+        model.model = QStringLiteral("claude-opus-5-5");
+        model.url   = QStringLiteral("https://api.anthropic.com/v1/messages");
+        QLLMAnthropic::RequestOptions options;
+        options.effort     = QStringLiteral("high");
+        const auto request = [&] {
+            return QLLMAnthropic::buildRequest(json::array(), json::array(), model, options);
+        };
+        const auto body = request();
+        QCOMPARE(
+            body.at("thinking").at("block_binding").at("prefix_mismatch_behavior"),
+            json("drop_block"));
+        QCOMPARE(body.at("output_config").at("effort"), json("high"));
+        model.url = QStringLiteral("https://example.org/v1/messages");
+        QCOMPARE(request().at("thinking"), json({{"type", "adaptive"}}));
+    }
+
     void invalidToolSchemasStopBeforeNetworking_data()
     {
         QTest::addColumn<QByteArray>("schemaText");

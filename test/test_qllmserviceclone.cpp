@@ -29,6 +29,7 @@ struct MockResponse
     bool       holdOpen          = false;
     qsizetype  splitAt           = 0;
     bool       truncateTransport = false;
+    int        status            = 200;
 };
 
 class MockHttpServer : public QObject
@@ -149,7 +150,17 @@ private:
 
     void sendComplete(QTcpSocket *socket, const MockResponse &response, int responseIndex)
     {
-        QByteArray header = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: ");
+        QByteArray header
+            = response.status == 429
+                  ? QByteArrayLiteral(
+                        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 45\r\nContent-Type: ")
+                  : QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: ");
+        if (response.status == 402)
+            header = QByteArrayLiteral("HTTP/1.1 402 Payment Required\r\nContent-Type: ");
+        if (response.status == 408)
+            header = QByteArrayLiteral("HTTP/1.1 408 Request Timeout\r\nContent-Type: ");
+        if (response.status == 400)
+            header = QByteArrayLiteral("HTTP/1.1 400 Bad Request\r\nContent-Type: ");
         header += response.contentType;
         header += QByteArrayLiteral("\r\nContent-Length: ");
         header += QByteArray::number(response.body.size());
@@ -1817,6 +1828,186 @@ private slots:
         QCOMPARE(
             events.errors, QStringList({QStringLiteral("Malformed streaming response from LLM")}));
         QVERIFY(events.completed.isEmpty());
+    }
+
+    void streamFailureClassification_data()
+    {
+        using Failure = QLLMStreamFailure;
+        QTest::addColumn<LLMApi>("api");
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<QLLMStreamFailure>("expected");
+        const auto chat      = LLMApi::OpenAIChat;
+        const auto responses = LLMApi::OpenAIResponses;
+        QTest::newRow("responses-empty-eof")
+            << responses << 200 << QByteArray() << Failure::Transient;
+        QTest::newRow("chat-keepalive-eof")
+            << chat << 200 << QByteArray(": ping\n\n") << Failure::Transient;
+        QTest::newRow("messages-ping-eof") << LLMApi::AnthropicMessages << 200
+                                           << dataLine({{"type", "ping"}}) << Failure::Transient;
+        QTest::newRow("done-without-choice")
+            << chat << 200 << QByteArray("data: [DONE]\n\n") << Failure::Other;
+        QTest::newRow("invalid-json")
+            << responses << 200 << QByteArray("data: {\n\n") << Failure::Other;
+        QTest::newRow("not-sse") << chat << 200 << QByteArray("not an event") << Failure::Other;
+        QTest::newRow("empty-object") << chat << 200 << dataLine(json::object()) << Failure::Other;
+        const json error  = {{"code", "server_error"}, {"message", "try later"}};
+        const json limit  = {{"code", "rate_limit_exceeded"}, {"message", "try later"}};
+        const auto failed = [](const json &detail) {
+            return dataLine(
+                {{"type", "response.failed"},
+                 {"response", {{"status", "failed"}, {"error", detail}}}});
+        };
+        QTest::newRow("responses-failed")
+            << responses << 200 << failed(error) << Failure::Transient;
+        QTest::newRow("responses-limited")
+            << responses << 200 << failed(limit) << Failure::RateLimited;
+        QTest::newRow("responses-error")
+            << responses << 200 << dataLine({{"type", "error"}, {"error", error}})
+            << Failure::Transient;
+        QTest::newRow("responses-bad-input")
+            << responses << 200 << failed({{"code", "invalid_request_error"}}) << Failure::Other;
+        QTest::newRow("chat-error")
+            << chat << 200 << dataLine({{"error", error}}) << Failure::Transient;
+        QTest::newRow("chat-limited")
+            << chat << 200 << dataLine({{"error", limit}}) << Failure::RateLimited;
+        QTest::newRow("http-408") << chat << 408 << QByteArray() << Failure::Transient;
+        QTest::newRow("http-400") << chat << 400 << dataLine({{"error", error}}) << Failure::Other;
+    }
+
+    void streamFailureClassification()
+    {
+        QFETCH(LLMApi, api);
+        QFETCH(int, status);
+        QFETCH(QByteArray, body);
+        QFETCH(QLLMStreamFailure, expected);
+        MockHttpServer server;
+        QVERIFY(server.listen());
+        MockResponse response{QByteArrayLiteral("text/event-stream; charset=utf-8"), body};
+        response.status = status;
+        server.enqueue(response);
+        auto endpoint = endpointFor(server);
+        endpoint.api  = api;
+        QLLMService service;
+        service.setModel(endpoint);
+        StreamEvents events;
+        recordStreamEvents(&service, &events);
+        QLLMStreamError details;
+        connect(
+            &service,
+            &QLLMService::streamError,
+            &events,
+            [&](const QString &, QLLMStreamError failure) { details = failure; });
+        service.sendChatCompletionStream(json::array(), json::array(), 0.0);
+        QVERIFY(waitUntil([&] { return !events.errors.isEmpty() || !events.completed.isEmpty(); }));
+        QCOMPARE(events.errors.size(), 1);
+        QVERIFY(events.completed.isEmpty());
+        QCOMPARE(details.kind, expected);
+        if (status == 200 && body.contains("try later"))
+            QCOMPARE(events.errors.first(), QStringLiteral("try later"));
+    }
+
+    void billingErrors_data()
+    {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<QString>("code");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("credit") << 429 << QStringLiteral("credit_balance_exhausted")
+                                << QStringLiteral("Credit balance");
+        QTest::newRow("quota") << 429 << QStringLiteral("insufficient_quota")
+                               << QStringLiteral("Quota exhausted");
+        QTest::newRow("billing") << 402 << QStringLiteral("billing_error")
+                                 << QStringLiteral("Billing error");
+        QTest::newRow("limit-event") << 200 << QStringLiteral("project_spend_limit_exceeded")
+                                     << QStringLiteral("Usage limit");
+    }
+
+    void billingErrors()
+    {
+        QFETCH(int, status);
+        QFETCH(QString, code);
+        QFETCH(QString, expected);
+        MockHttpServer server;
+        QVERIFY(server.listen());
+        const json event
+            = {{"type", "error"}, {"status", 429}, {"error", {{"code", code.toStdString()}}}};
+        MockResponse
+            response{QByteArrayLiteral("application/json"), QByteArray::fromStdString(event.dump())};
+        response.status = status;
+        if (status == 200) {
+            response.contentType = QByteArrayLiteral("text/event-stream");
+            response.body        = dataLine(event);
+        }
+        server.enqueue(response);
+        auto endpoint = endpointFor(server);
+        endpoint.api  = LLMApi::OpenAIResponses;
+        QLLMService service;
+        service.setModel(endpoint);
+        StreamEvents events;
+        recordStreamEvents(&service, &events);
+        QLLMStreamError details;
+        connect(
+            &service,
+            &QLLMService::streamError,
+            &events,
+            [&](const QString &, QLLMStreamError failure) { details = failure; });
+        service.sendChatCompletionStream(json::array(), json::array(), 0.0);
+        QVERIFY(waitUntil([&] { return !events.errors.isEmpty(); }));
+        QCOMPARE(details.kind, QLLMStreamFailure::Billing);
+        QCOMPARE(details.retryAfterMs, -1);
+        QVERIFY(events.errors.first().startsWith(expected));
+        if (status != 200) {
+            server.enqueue(response);
+            const auto result = service.sendChatCompletion(json::array(), json::array(), 0.0);
+            QVERIFY(
+                QString::fromStdString(result.at("error").get<std::string>()).startsWith(expected));
+        }
+    }
+
+    void responsesStreamError_data()
+    {
+        QTest::addColumn<int>("status");
+        QTest::addColumn<bool>("limited");
+        QTest::newRow("nested") << 200 << false;
+        QTest::newRow("event-limit") << 200 << true;
+        QTest::newRow("http-limit") << 429 << false;
+    }
+
+    void responsesStreamError()
+    {
+        QFETCH(int, status);
+        QFETCH(bool, limited);
+        MockHttpServer server;
+        QVERIFY(server.listen());
+        json event = {{"type", "error"}, {"error", {{"message", "provider detail"}}}};
+        if (limited)
+            event["status"] = 429;
+        MockResponse response{QByteArrayLiteral("text/event-stream"), dataLine(event)};
+        response.status = status;
+        server.enqueue(response);
+        auto endpoint = endpointFor(server);
+        endpoint.api  = LLMApi::OpenAIResponses;
+        QLLMService service;
+        service.setModel(endpoint);
+        StreamEvents events;
+        recordStreamEvents(&service, &events);
+        QLLMStreamError details;
+        connect(
+            &service,
+            &QLLMService::streamError,
+            &events,
+            [&](const QString &, QLLMStreamError failure) { details = failure; });
+        service.sendChatCompletionStream(json::array(), json::array(), 0.0);
+        QVERIFY(waitUntil([&] { return !events.errors.isEmpty(); }));
+        QCOMPARE(events.errors.size(), 1);
+        QVERIFY(events.completed.isEmpty());
+        QCOMPARE(details.kind == QLLMStreamFailure::RateLimited, limited || status == 429);
+        if (status == 429) {
+            QVERIFY(events.errors.first().startsWith(QStringLiteral("[HTTP 429]")));
+            QCOMPARE(details.retryAfterMs, 45000);
+        } else {
+            QVERIFY(events.errors.first().endsWith(QStringLiteral("provider detail")));
+        }
     }
 
     void testStreamProviderError_data()
