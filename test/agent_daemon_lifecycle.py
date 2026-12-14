@@ -352,6 +352,26 @@ agent:
         for pid in children:
             self.assertFalse(Path(f'/proc/{pid}').exists(), f'owned child {pid} survived TUI exit')
 
+    def test_escape_uses_the_visible_operation_while_daemon_is_busy(self):
+        daemon, path = self.daemon()
+        _, fd = self.tui('--connect', path)
+        started, release = threading.Event(), threading.Event()
+        Mock.gates = [(started, release)]
+        try:
+            os.write(fd, b'first request\r')
+            self.assertTrue(started.wait(5))
+            self.assertIn(b'Reasoning', self.read_pty(fd, 0.5))
+            daemon.send_signal(signal.SIGSTOP)
+            try:
+                os.write(fd, b'\x1b')
+                self.assertIn(b'Interrupt current operation?', self.read_pty(fd, 1))
+                os.write(fd, b'\r')
+            finally:
+                daemon.send_signal(signal.SIGCONT)
+        finally:
+            release.set()
+        self.assertIn(b'MOCKDONE', self.read_pty(fd, 1))
+
     def test_attached_tui_exit_leaves_daemon(self):
         daemon, path = self.daemon()
         process, fd = self.tui('--connect', path)
@@ -442,11 +462,15 @@ agent:
             self.assertFalse(client.call('turn', {'input': prompt})['result']['error'])
         Mock.delay = 2
         compact = client.send('command', {'input': '/compact'})
-        while client.receive().get('event', {}).get('text') != 'Compacting':
-            pass
+        while True:
+            event = client.receive().get('event', {})
+            if event.get('text') == 'Compacting':
+                break
+        operation = event['json']['operation']
+        self.assertEqual(operation, client.call('interrupt_state')['result']['operation'])
         queued = client.send('command', {'input': '/rename queued-title'})
         self.assertTrue(client.reply(queued)['result']['queued'])
-        client.send('abort')
+        self.assertTrue(client.call('abort', {'operation': operation})['result']['ok'])
         self.assertTrue(client.reply(compact)['result']['handled'])
         self.assertTrue(client.reply(0)['result']['handled'])
         sessions = client.call('sessions')['result']['sessions']

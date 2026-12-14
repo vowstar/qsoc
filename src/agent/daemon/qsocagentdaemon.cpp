@@ -202,8 +202,12 @@ private:
         if (event.kind == Kind::UserMessage || event.kind == Kind::RunComplete
             || event.kind == Kind::RunAborted || event.kind == Kind::RunError)
             ++operation_;
-        const json    wire = event.toJson();
-        QJsonDocument doc  = QJsonDocument::fromJson(QByteArray::fromStdString(wire.dump()));
+        json wire = event.toJson();
+        if (busy_ && (event.kind == Kind::Status || event.kind == Kind::UserMessage)) {
+            wire["json"]["operation"] = operation_;
+            wire["json"]["deferred"]  = !deferred_.isEmpty();
+        }
+        QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(wire.dump()));
         QJsonObject   envelope;
         envelope.insert(QStringLiteral("event"), doc.object());
         sendJson(QJsonDocument(envelope).toJson(QJsonDocument::Compact));
