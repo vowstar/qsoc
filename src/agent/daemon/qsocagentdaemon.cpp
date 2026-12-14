@@ -203,10 +203,8 @@ private:
             || event.kind == Kind::RunAborted || event.kind == Kind::RunError)
             ++operation_;
         json wire = event.toJson();
-        if (busy_ && (event.kind == Kind::Status || event.kind == Kind::UserMessage)) {
+        if (busy_ && (event.kind == Kind::Status || event.kind == Kind::UserMessage))
             wire["json"]["operation"] = operation_;
-            wire["json"]["deferred"]  = !deferred_.isEmpty();
-        }
         QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(wire.dump()));
         QJsonObject   envelope;
         envelope.insert(QStringLiteral("event"), doc.object());
@@ -334,7 +332,7 @@ private:
                 const auto payload = deferred_.takeFirst();
                 deferredBytes_ -= payload.size();
                 ++dispatchDepth_;
-                handleFrame(payload);
+                handleFrame(payload, true);
                 --dispatchDepth_;
                 if (disconnected_ && dispatchDepth_ == 0)
                     daemon_->removeConnection(this);
@@ -506,7 +504,7 @@ private:
         sendReply(id, result);
     }
 
-    void handleFrame(const QByteArray &payload)
+    void handleFrame(const QByteArray &payload, bool deferred = false)
     {
         QJsonParseError     err{};
         const QJsonDocument doc = QJsonDocument::fromJson(payload, &err);
@@ -519,6 +517,12 @@ private:
         const QString     method = request.value(QStringLiteral("method")).toString();
         const QJsonObject params = request.value(QStringLiteral("params")).toObject();
 
+        if (deferred) {
+            QSocAgentRuntimeEvent event;
+            event.kind = QSocAgentRuntimeEvent::Kind::ProcessingQueued;
+            event.text = params.value("input").toString();
+            sendEvent(event);
+        }
         if (method == QStringLiteral("answer")) {
             if (pendingAsk_ && params.value("request_id").toInteger() == interactionId_) {
                 askAnswer_ = params;
@@ -669,11 +673,6 @@ private:
                             sendError(id, "input queue is full");
                             return;
                         }
-                        QSocAgentRuntimeEvent event;
-                        event.kind = QSocAgentRuntimeEvent::Kind::QueuedRequest;
-                        event.text = input;
-                        sendEvent(event);
-                        sendReply(id, {{"queued", true}, {"ok", true}});
                     } else if (
                         deferred_.size() < 64
                         && deferredBytes_ + payload.size() <= QSocIpc::maxPayloadBytes) {
@@ -688,9 +687,15 @@ private:
                         const auto encoded = QJsonDocument(queued).toJson(QJsonDocument::Compact);
                         deferredBytes_ += encoded.size();
                         deferred_.append(encoded);
-                        sendReply(id, {{"queued", true}, {"ok", true}});
-                    } else
+                    } else {
                         sendError(id, "input queue is full");
+                        return;
+                    }
+                    QSocAgentRuntimeEvent event;
+                    event.kind = QSocAgentRuntimeEvent::Kind::QueuedRequest;
+                    event.text = input;
+                    sendEvent(event);
+                    sendReply(id, {{"queued", true}, {"ok", true}});
                 }
             } else
                 sendError(id, "session is busy");

@@ -736,7 +736,8 @@ A confirmation expires when the next request starts. Closing a task panel
 or child view never interrupts the main operation. *Ctrl+C* on the main view remains a direct interrupt.
 A `[Suggestion]` is unsent. Press *Tab* to edit it or *Enter* to send it.
 Typing replaces the suggestion with your draft. Input marked `[Queued]`
-waits below the transcript until the agent reads it as a separate prompt.
+waits below the transcript until the agent takes it. During compaction,
+queued commands and prompts remain visible until processing starts.
 Conversation history and completed tool results are preserved. The active
 tool may already have changed external state.
 

@@ -473,6 +473,10 @@ agent:
         self.assertTrue(client.call('abort', {'operation': operation})['result']['ok'])
         self.assertTrue(client.reply(compact)['result']['handled'])
         self.assertTrue(client.reply(0)['result']['handled'])
+        queue_events = [frame['event']['kind'] for frame in client.events
+                        if frame.get('event', {}).get('text') == '/rename queued-title'
+                        and frame['event']['kind'] in ('queued_request', 'processing_queued')]
+        self.assertEqual(queue_events, ['queued_request', 'processing_queued'])
         sessions = client.call('sessions')['result']['sessions']
         self.assertEqual(sessions[0]['title'], 'queued-title')
 

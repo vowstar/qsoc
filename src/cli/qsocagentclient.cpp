@@ -174,7 +174,6 @@ bool QSocCliWorker::runAgentClientLoop(
     bool        running    = false;
     QJsonObject interruptTarget;
     qint64      activeOperation    = -1;
-    bool        queuedSubmission   = false;
     qint64      interruptRequestId = 0;
     qint64      turnRequestId      = 0;
     QTimer      interruptDeadline;
@@ -437,8 +436,6 @@ bool QSocCliWorker::runAgentClientLoop(
             if (event.kind == Kind::UserMessage || event.kind == Kind::Status) {
                 activeOperation = event.json.is_object() ? event.json.value("operation", qint64(-1))
                                                          : -1;
-                if (activeOperation >= 0)
-                    queuedSubmission = event.json.value("deferred", false);
             }
             focus.route(event);
             switch (event.kind) {
@@ -470,8 +467,7 @@ bool QSocCliWorker::runAgentClientLoop(
             case QSocAgentRuntimeEvent::Kind::RunComplete:
             case QSocAgentRuntimeEvent::Kind::RunError:
             case QSocAgentRuntimeEvent::Kind::RunAborted:
-                activeOperation  = -1;
-                queuedSubmission = false;
+                activeOperation = -1;
                 dismissInterrupt();
                 idleStatus = event.kind == QSocAgentRuntimeEvent::Kind::RunError
                                  ? QStringLiteral("Turn failed")
@@ -515,8 +511,7 @@ bool QSocCliWorker::runAgentClientLoop(
             case QSocAgentRuntimeEvent::Kind::Status:
                 running = event.text != "Ready";
                 if (!running) {
-                    activeOperation  = -1;
-                    queuedSubmission = false;
+                    activeOperation = -1;
                     dismissInterrupt();
                 }
                 if (running) {
@@ -716,10 +711,9 @@ bool QSocCliWorker::runAgentClientLoop(
         applySnapshot(result.value("snapshot").toObject());
         if ((reply.contains("error") && turnRequestId && replyId == turnRequestId)
             || result.contains("handled") || result.contains("final_text")) {
-            turnRequestId    = 0;
-            activeOperation  = -1;
-            queuedSubmission = false;
-            running          = false;
+            turnRequestId   = 0;
+            activeOperation = -1;
+            running         = false;
             dismissInterrupt();
             if (reply.contains("error"))
                 idleStatus = QStringLiteral("Request failed");
@@ -919,8 +913,6 @@ bool QSocCliWorker::runAgentClientLoop(
         }
         if (!running)
             turnRequestId = submitted;
-        else
-            queuedSubmission = true;
         running = true;
         compositor.render();
     });
@@ -945,8 +937,7 @@ bool QSocCliWorker::runAgentClientLoop(
             hideCompletion();
             if (activeOperation >= 0) {
                 interruptTarget.insert("operation", activeOperation);
-                overlay.confirmInterrupt(
-                    queuedSubmission || compositor.queuedList().lineCount() > 0);
+                overlay.confirmInterrupt(compositor.queuedList().lineCount() > 0);
             } else if (client.hasCapability("interrupt_confirmation")) {
                 interruptRequestId = send("interrupt_state");
                 interruptDeadline.start(3000);

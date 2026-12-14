@@ -160,9 +160,13 @@ void Test::escCancelsCompactionAndRunsQueuedInput()
         agent.waitUntil([&]() { return readBytes(requestLog).contains(kSummaryMarker); }, 15000),
         agent.output().right(8192).constData());
 
-    const QByteArray queued = manual ? QByteArray("queued after manual compaction")
-                                     : QByteArray("queued after idle compaction");
+    const QByteArray queued    = manual ? QByteArray("queued after manual compaction")
+                                        : QByteArray("queued after idle compaction");
+    const qsizetype  queueMark = agent.markOutput();
     QVERIFY(agent.submitLine(queued));
+    QVERIFY2(
+        agent.waitForOutputAfter("[Queued]", queueMark, 5000),
+        "the daemon did not acknowledge the queued input during compaction");
     QVERIFY(!readBytes(requestLog).contains(queued));
 
     const qsizetype cancelMark = agent.markOutput();
@@ -173,6 +177,7 @@ void Test::escCancelsCompactionAndRunsQueuedInput()
         agent.waitForOutputAfter("Interrupt current operation?", cancelMark, 5000),
         agent.output().right(8192).constData());
     QVERIFY(!readBytes(requestLog).contains(queued));
+    QVERIFY(agent.waitForOutputAfter("Queued input runs next", cancelMark, 5000));
     QVERIFY(agent.writeInput("y"));
     QVERIFY2(
         agent.waitForOutputAfter("Compaction cancelled. The history is unchanged.", cancelMark, 10000),
