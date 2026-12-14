@@ -778,7 +778,7 @@ bool QSocCliWorker::runAgentClientLoop(
             return;
         }
         const auto &popup = compositor.completionPopup();
-        if (!popup.isVisible() || completionStart < 0 || popup.getItems().isEmpty())
+        if (!popup.lineCount() || completionStart < 0)
             return;
         const QString chosen      = popup.getItems().value(popup.getHighlight());
         const auto    buffer      = inputMonitor.getInputBuffer();

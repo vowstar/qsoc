@@ -700,7 +700,8 @@ void QTuiTaskOverlay::render(QTuiScreen &screen, int startY, int width)
         const int available = qMin(width, screen.width());
         QString   actions   = QStringLiteral("[Y] Interrupt   [Enter/Esc] Keep running");
         if (actions.size() > available)
-            actions = QStringLiteral("Y stop  Esc keep");
+            actions = available >= 20 ? QStringLiteral("Y stop  Esc continue")
+                                      : QStringLiteral("Y stop  Esc keep");
         const QString brief = interruptQueued_ ? QStringLiteral("Queued input next")
                                                : QStringLiteral("Changes remain");
         interruptVisible_   = lineCount() == 2 && startY >= 0 && startY + 2 <= screen.height()
@@ -717,8 +718,11 @@ void QTuiTaskOverlay::render(QTuiScreen &screen, int startY, int width)
                                      : QStringLiteral("Changes remain.");
         const QString prompt   = question + QLatin1Char(' ') + detail;
         QString       label    = detail.size() <= available ? detail : brief;
+        const QString compact  = QStringLiteral("Stop? ") + label;
         if (prompt.size() <= available)
             label = prompt;
+        else if (compact.size() <= available)
+            label = compact;
         screen.putString(0, startY, label, true, false, false, QTuiFgColor::Yellow);
         screen.putString(0, startY + 1, actions, true);
         return;

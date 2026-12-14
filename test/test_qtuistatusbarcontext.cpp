@@ -32,6 +32,53 @@ private slots:
         QCOMPARE(popup.lineCount(), 6);
     }
 
+    void completionKeepsTheSelectionBeforeTheTitle()
+    {
+        QTuiCompletionPopup popup;
+        popup.setItems({"alpha", "beta", "gamma"});
+        popup.setColorEnabled(false);
+        popup.setVisible(true);
+        popup.setHighlight(2);
+        for (int rows : {2, 1, 0, 1, 2, 3}) {
+            popup.setMaxHeight(rows);
+            QCOMPARE(popup.lineCount(), rows);
+            QTuiScreen screen(32, 4);
+            screen.putString(0, 0, QString(32, QLatin1Char('x')), true, false, true);
+            popup.render(screen, 0, 32);
+            QCOMPARE(screen.at(0, rows).bgColor, BG_DEFAULT);
+            if (rows == 0)
+                continue;
+            QCOMPARE(screen.at(31, 0).character, QChar(' '));
+            QVERIFY(!screen.at(31, 0).inverted);
+            const int selected = rows == 3 ? 1 : 0;
+            QCOMPARE(screen.at(0, selected).character, QChar('>'));
+            const auto frame = screen.toAnsi();
+            QVERIFY(frame.contains("gamma"));
+            if (rows >= 2) {
+                QVERIFY(!screen.at(0, rows - 1).dim);
+                QVERIFY(frame.contains("Esc back"));
+                for (int x = 0; x < screen.width(); ++x)
+                    QCOMPARE(screen.at(x, selected).bgColor, screen.at(x, rows - 1).bgColor);
+            }
+        }
+    }
+
+    void completionFitsWideTextAndHidesOverlappingHints()
+    {
+        QTuiCompletionPopup popup;
+        popup.setItems({QStringLiteral("文件名")});
+        popup.setHints({"long hint"});
+        popup.setVisible(true);
+        QTuiScreen screen(40, 3);
+        popup.render(screen, 0, 12);
+        QVERIFY(!screen.toAnsi().contains("long"));
+        for (int row = 0; row < 3; ++row)
+            QCOMPARE(screen.at(12, row).bgColor, BG_DEFAULT);
+        screen.clear();
+        popup.render(screen, 0, 40);
+        QVERIFY(screen.toAnsi().contains("long hint"));
+    }
+
     void quietPhaseShowsElapsedTime()
     {
         QCOMPARE(QTuiStatusBar::formatActivity("Reasoning", 59, -1, 50), QString("Reasoning"));

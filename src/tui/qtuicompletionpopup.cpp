@@ -13,97 +13,66 @@ int QTuiCompletionPopup::lineCount() const
         return 0;
     }
     int visibleItems = qMin(static_cast<int>(items.size()), itemLimit);
-    return visibleItems + 2; /* title + items + footer */
+    return qMin(maxRows, visibleItems + 2);
 }
 
 void QTuiCompletionPopup::render(QTuiScreen &screen, int startY, int width)
 {
-    if (!visible || items.isEmpty()) {
+    const int rows = lineCount();
+    if (!rows || width <= 0)
         return;
+
+    const int     count    = qMin(static_cast<int>(items.size()), itemLimit);
+    const QString footer   = width >= 28   ? QStringLiteral("  Tab/Enter pick  Esc back")
+                             : width >= 18 ? QStringLiteral("Tab pick  Esc back")
+                                           : QStringLiteral("Tab  Esc");
+    int           boxWidth = QTuiText::visualWidth(title) + 4;
+    if (rows >= 2)
+        boxWidth = qMax(boxWidth, QTuiText::visualWidth(footer) + 2);
+    for (int i = viewStart; i < viewStart + count; ++i) {
+        const int hintWidth = QTuiText::visualWidth(hints.value(i));
+        boxWidth
+            = qMax(boxWidth, QTuiText::visualWidth(items[i]) + 4 + (hintWidth ? hintWidth + 1 : 0));
     }
-
-    int visibleItems = qMin(static_cast<int>(items.size()), itemLimit);
-
-    /* Compute box width from longest visible item (plus its hint, if any) */
-    int maxItemW = QTuiText::visualWidth(title) + 4;
-    for (int idx = 0; idx < visibleItems; idx++) {
-        int visIdx = viewStart + idx;
-        if (visIdx >= items.size()) {
-            break;
-        }
-        int itemW = QTuiText::visualWidth(items[visIdx]) + 4;
-        if (visIdx < hints.size() && !hints[visIdx].isEmpty()) {
-            itemW += QTuiText::visualWidth(hints[visIdx]) + 1;
-        }
-        maxItemW = qMax(maxItemW, itemW);
+    boxWidth = qMin(width, boxWidth);
+    /* On short screens these rows can overlap the title and transcript. */
+    if (boxWidth < width) {
+        const QString tail(width - boxWidth, QLatin1Char(' '));
+        for (int row = 0; row < rows; ++row)
+            screen.putString(boxWidth, startY + row, tail);
     }
-    int boxWidth = qMin(width, qMax(maxItemW, 20));
+    const auto padded = [boxWidth](const QString &text) {
+        QString line = QTuiText::truncate(text, boxWidth).left(boxWidth);
+        line += QString(qMax(0, boxWidth - QTuiText::visualWidth(line)), QLatin1Char(' '));
+        return line;
+    };
+    int y = startY;
+    if (rows >= 3)
+        screen.putString(
+            0, y++, padded("  " + title), true, false, false, QTuiFgColor::Yellow, MENU_BG_NORMAL);
 
-    /* Title row */
-    QString titleLine = QStringLiteral("  ") + title;
-    while (QTuiText::visualWidth(titleLine) < boxWidth) {
-        titleLine += QLatin1Char(' ');
+    for (int i = viewStart; i < viewStart + count; ++i) {
+        const bool    selected = i == highlight;
+        const bool    colored  = selected && colorEnabled;
+        const auto    bg       = colored ? MENU_BG_HIGHLIGHT : MENU_BG_NORMAL;
+        const auto    fg       = colored ? QTuiFgColor::Yellow : QTuiFgColor::Default;
+        const QString line = (selected ? QStringLiteral("> ") : QStringLiteral("  ")) + items[i];
+        screen.putString(0, y, padded(line), selected, false, false, fg, bg);
+        const QString hint = hints.value(i);
+        const int     x    = boxWidth - QTuiText::visualWidth(hint) - 1;
+        if (!hint.isEmpty() && x > QTuiText::visualWidth(line))
+            screen.putString(x, y, hint, false, false, false, QTuiFgColor::Gray, bg);
+        ++y;
     }
-    screen.putString(
-        0, startY, titleLine.left(width), true, false, false, QTuiFgColor::Yellow, MENU_BG_NORMAL);
-
-    /* Items */
-    for (int row = 0; row < visibleItems; row++) {
-        int visIdx = viewStart + row;
-        if (visIdx >= items.size()) {
-            break;
-        }
-        QString line = QStringLiteral("  ") + items[visIdx];
-
-        bool        isHL  = (visIdx == highlight) && colorEnabled;
-        QTuiFgColor fgCol = isHL ? QTuiFgColor::Yellow : QTuiFgColor::Default;
-        QTuiBgColor bgCol = isHL ? MENU_BG_HIGHLIGHT : MENU_BG_NORMAL;
-
-        const bool hasHint = visIdx < hints.size() && !hints[visIdx].isEmpty();
-        if (hasHint) {
-            line += QLatin1Char(' ');
-        }
-        while (QTuiText::visualWidth(line) + (hasHint ? QTuiText::visualWidth(hints[visIdx]) : 0)
-               < boxWidth) {
-            line += QLatin1Char(' ');
-        }
-        screen.putString(0, startY + 1 + row, line.left(width), isHL, false, false, fgCol, bgCol);
-
-        if (hasHint) {
-            const int hintX = QTuiText::visualWidth(line);
-            if (hintX < width) {
-                screen.putString(
-                    hintX,
-                    startY + 1 + row,
-                    hints[visIdx].left(width - hintX),
-                    false,
-                    false,
-                    false,
-                    QTuiFgColor::Gray,
-                    bgCol);
-            }
-        }
-    }
-
-    /* Footer */
-    QString hint = QStringLiteral("  Tab/Enter  Esc to dismiss");
-    while (QTuiText::visualWidth(hint) < boxWidth) {
-        hint += QLatin1Char(' ');
-    }
-    screen.putString(
-        0,
-        startY + 1 + visibleItems,
-        hint.left(width),
-        false,
-        true,
-        false,
-        QTuiFgColor::Gray,
-        MENU_BG_NORMAL);
+    if (rows >= 2)
+        screen.putString(
+            0, y, padded(footer), false, false, false, QTuiFgColor::Default, MENU_BG_NORMAL);
 }
 
 void QTuiCompletionPopup::setMaxHeight(int rows)
 {
-    const int limit = qBound(1, rows - 2, MAX_VISIBLE_ITEMS);
+    maxRows         = qMax(0, rows);
+    const int limit = qBound(1, maxRows - 2, MAX_VISIBLE_ITEMS);
     if (limit == itemLimit)
         return;
     itemLimit = limit;

@@ -52,6 +52,7 @@ private:
     QStringList hints;
     int         highlight = 0;
     int         viewStart = 0;
+    int         maxRows   = MAX_VISIBLE_ITEMS + 2;
     int         itemLimit = MAX_VISIBLE_ITEMS;
     QString     title     = QStringLiteral("@file");
 

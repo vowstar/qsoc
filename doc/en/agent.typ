@@ -721,7 +721,9 @@ restore a diagram that previously needed source fallback.
 Completion and interrupt:
 
 - `@<name>`: Fuzzy-complete a project file path
-- *ESC*: Open confirmation before interrupting the current operation
+- *Tab* or *Enter* accepts the highlighted completion marked with `>`.
+- *Esc* dismisses an open completion menu. With the menu closed, *Esc*
+  opens the interrupt confirmation during a task.
 
 Input typed while the agent is still starting, *Enter* included, is kept.
 While the agent is executing, *Enter* submits input for the next iteration and

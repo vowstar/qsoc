@@ -360,6 +360,9 @@ private slots:
             QVERIFY(text.contains("Esc"));
             QVERIFY(text.contains("Y stop") || text.contains("[Y] Interrupt"));
         }
+        const auto compact = renderText(overlay, 24);
+        QVERIFY(compact.contains("Stop? Changes remain"));
+        QVERIFY(compact.contains("Esc continue"));
         for (int height : {1, 0}) {
             overlay.setMaxHeight(height);
             renderText(overlay);
