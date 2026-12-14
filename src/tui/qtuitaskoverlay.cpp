@@ -205,9 +205,11 @@ void QTuiTaskOverlay::open()
     emit invalidated();
 }
 
-void QTuiTaskOverlay::confirmInterrupt()
+void QTuiTaskOverlay::confirmInterrupt(bool queued)
 {
-    mode_ = Mode::ConfirmInterrupt;
+    interruptQueued_  = queued;
+    interruptVisible_ = false;
+    mode_             = Mode::ConfirmInterrupt;
     emit invalidated();
 }
 
@@ -301,13 +303,18 @@ bool QTuiTaskOverlay::handleKey(int key, bool ctrl)
         return false;
 
     if (mode_ == Mode::ConfirmInterrupt) {
-        const bool confirmed = key == Qt::Key_Y;
+        const bool confirmed = interruptVisible_ && key == Qt::Key_Y;
         if (confirmed || key == Qt::Key_Escape || key == Qt::Key_N || key == Qt::Key_Return
             || key == Qt::Key_Enter || key == (int(Qt::CTRL) | Qt::Key_C)) {
             close();
             if (confirmed)
                 emit interruptConfirmed();
         }
+        return true;
+    }
+    if (lineCount() == 0) {
+        if (key == Qt::Key_Escape || key == Qt::Key_Q)
+            close();
         return true;
     }
     if (key == Qt::Key_G) {
@@ -663,10 +670,10 @@ void QTuiTaskOverlay::flashFooter(const QString &message)
 
 int QTuiTaskOverlay::lineCount() const
 {
+    if (mode_ == Mode::ConfirmInterrupt)
+        return qMin(2, maxHeight_);
     if (mode_ == Mode::Hidden || maxHeight_ < kMinHeight)
         return 0;
-    if (mode_ == Mode::ConfirmInterrupt)
-        return kMinHeight;
     /* Both modes have the same chrome: top border + footer + bottom border
      * (3 rows). The body is rows in List mode and detail-content lines in
      * Detail mode. Cap to maxHeight_ so a multi-KB bash tail does not
@@ -689,22 +696,35 @@ int QTuiTaskOverlay::lineCount() const
 void QTuiTaskOverlay::render(QTuiScreen &screen, int startY, int width)
 {
     setTerminalWidth(width);
-    if (lineCount() == 0)
-        return;
     if (mode_ == Mode::ConfirmInterrupt) {
-        renderBorder(
-            screen, startY, lineCount(), width, QStringLiteral("Interrupt current operation?"));
-        screen.putString(
-            2,
-            startY + 1,
-            fitToWidth(QStringLiteral("Completed changes are not undone."), width - 4));
-        screen.putString(
-            2,
-            startY + 3,
-            fitToWidth(QStringLiteral("Y interrupt   Esc / Enter continue"), width - 4),
-            true);
+        const int available = qMin(width, screen.width());
+        QString   actions   = QStringLiteral("[Y] Interrupt   [Enter/Esc] Keep running");
+        if (actions.size() > available)
+            actions = QStringLiteral("Y stop  Esc keep");
+        const QString brief = interruptQueued_ ? QStringLiteral("Queued input next")
+                                               : QStringLiteral("Changes remain");
+        interruptVisible_   = lineCount() == 2 && startY >= 0 && startY + 2 <= screen.height()
+                              && available >= actions.size() && available >= brief.size();
+        if (!interruptVisible_) {
+            if (lineCount() > 0)
+                screen.putString(
+                    0, qMax(0, startY), fitToWidth(QStringLiteral("Esc back"), available), true);
+            return;
+        }
+        const QString question = QStringLiteral("Interrupt current operation?");
+        const QString detail   = interruptQueued_
+                                     ? QStringLiteral("Queued input runs next. Changes remain.")
+                                     : QStringLiteral("Changes remain.");
+        const QString prompt   = question + QLatin1Char(' ') + detail;
+        QString       label    = detail.size() <= available ? detail : brief;
+        if (prompt.size() <= available)
+            label = prompt;
+        screen.putString(0, startY, label, true, false, false, QTuiFgColor::Yellow);
+        screen.putString(0, startY + 1, actions, true);
         return;
     }
+    if (lineCount() == 0)
+        return;
     if (mode_ == Mode::Detail) {
         renderDetail(screen, startY, width);
     } else {

@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "qsoc_test.h"
+#include "tui/qtuicompletionpopup.h"
 #include "tui/qtuistatusbar.h"
 
 #include <QtCore>
@@ -12,6 +13,25 @@ class Test : public QObject
     Q_OBJECT
 
 private slots:
+    void shortCompletionPopupFollowsTheSelection()
+    {
+        QTuiCompletionPopup popup;
+        popup.setItems({"first", "second", "third", "fourth"});
+        popup.setVisible(true);
+        popup.setHighlight(3);
+        popup.setMaxHeight(3);
+        QCOMPARE(popup.lineCount(), 3);
+        QTuiScreen screen(40, 3);
+        popup.render(screen, 0, 40);
+        QVERIFY(screen.toAnsi().contains("fourth"));
+        popup.moveHighlight(1);
+        screen.clear();
+        popup.render(screen, 0, 40);
+        QVERIFY(screen.toAnsi().contains("first"));
+        popup.setMaxHeight(10);
+        QCOMPARE(popup.lineCount(), 6);
+    }
+
     void quietPhaseShowsElapsedTime()
     {
         QCOMPARE(QTuiStatusBar::formatActivity("Reasoning", 59, -1, 50), QString("Reasoning"));

@@ -4,10 +4,12 @@
 #include "qsoc_test.h"
 #include "tui/qtuiassistanttextblock.h"
 #include "tui/qtuicodeblock.h"
+#include "tui/qtuimenu.h"
 #include "tui/qtuiscreen.h"
 #include "tui/qtuitextlayout.h"
 #include "tui/qtuiwidget.h"
 
+#include <QProcess>
 #include <QtTest>
 
 namespace {
@@ -15,6 +17,62 @@ class Test : public QObject
 {
     Q_OBJECT
 private slots:
+    void menuCellWidth()
+    {
+        QTuiMenu menu;
+        menu.setItems({{QString::fromUcs4(U"中🚀英文ABC"), {}}});
+        QTuiScreen screen(16, 3);
+        menu.render(screen, 0, 12);
+        QVERIFY(screen.toAnsi().contains(QString::fromUcs4(U"中🚀...")));
+        QCOMPARE(screen.at(12, 1).text(), QString(" "));
+    }
+
+    void menuMouseSelection()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("Windows input requires a console handle");
+#else
+        if (qEnvironmentVariableIsSet("QSOC_TEST_MENU_CHILD")) {
+            QTuiMenu menu;
+            menu.setItems({{QStringLiteral("第一项"), {}}, {"second", {}}, {"third", {}}});
+            menu.setSearchable(true);
+            QCOMPARE(menu.exec(), 2);
+            QCOMPARE(menu.exec(), 0);
+            QCOMPARE(menu.exec(), 1);
+            menu.setSearchable(false);
+            menu.setHighlight(0);
+            QCOMPARE(menu.exec(), 1);
+            QList<QTuiMenu::MenuItem> items;
+            for (int i = 0; i < 25; ++i) {
+                items.append(QTuiMenu::MenuItem{QString::number(i), {}});
+            }
+            menu.setItems(items);
+            menu.setHighlight(0);
+            QCOMPARE(menu.exec(), 6);
+            return;
+        }
+
+        /* Pipes use the 80x24 fallback. The three items occupy rows 18 to 20. */
+        QProcess            child;
+        QProcessEnvironment env;
+        env.insert("QSOC_TEST_MENU_CHILD", "1");
+        child.setProcessEnvironment(env);
+        child.start(QCoreApplication::applicationFilePath(), {"menuMouseSelection"});
+        QVERIFY(child.waitForStarted(5000));
+        child.write(
+            "\033[<0;1;17M\033[<0;1;21M\033[<0;15;18M" /* title, footer, outside */
+            "\033[<32;1;18M\033[<2;1;18M\033[<0;1;18m" /* drag, right, release */
+            "\033[<0;14;20M\033[<0;1;18M"              /* last, first */
+            "sec\033[<0;1;19M\033[<0;1;18M"            /* filtered blank, match */
+            "\033[B\r"                                 /* keyboard */
+            "\033[<64;1;3M\033[<0;1;3M");              /* wheel up wraps, first after scroll */
+        child.closeWriteChannel();
+        QVERIFY(child.waitForFinished(5000));
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QVERIFY2(child.exitCode() == 0, child.readAllStandardOutput().constData());
+#endif
+    }
+
     void screenRoundTrip()
     {
         const QString text = QString::fromUcs4(U"A🚀𝔸中Z");

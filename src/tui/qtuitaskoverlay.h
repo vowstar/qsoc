@@ -50,7 +50,7 @@ public:
 
     /* Open the overlay in List mode at top selection. */
     void open();
-    void confirmInterrupt();
+    void confirmInterrupt(bool queued = false);
     /* Hide unconditionally; selection state cleared. */
     void close();
 
@@ -95,10 +95,12 @@ private slots:
     void handleRegistryChanged();
 
 private:
-    QSocTaskRegistry                  *registry_  = nullptr;
-    Mode                               mode_      = Mode::Hidden;
-    int                                selected_  = 0;
-    int                                maxHeight_ = 14;
+    QSocTaskRegistry                  *registry_         = nullptr;
+    Mode                               mode_             = Mode::Hidden;
+    bool                               interruptQueued_  = false;
+    bool                               interruptVisible_ = false;
+    int                                selected_         = 0;
+    int                                maxHeight_        = 14;
     QList<QSocTaskRegistry::TaggedRow> cachedRows_;
     QString                            detailSourceTag_;
     QString                            detailId_;

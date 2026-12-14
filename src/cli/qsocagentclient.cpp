@@ -173,10 +173,14 @@ bool QSocCliWorker::runAgentClientLoop(
     bool        closing    = false;
     bool        running    = false;
     QJsonObject interruptTarget;
-    bool        planMode          = false;
-    bool        remoteWorkspace   = !options.sshTarget.isEmpty();
-    qint64      resourceRequestId = 0;
-    QTimer      resourceDeadline;
+    qint64      interruptRequestId = 0;
+    qint64      turnRequestId      = 0;
+    QTimer      interruptDeadline;
+    interruptDeadline.setSingleShot(true);
+    bool   planMode          = false;
+    bool   remoteWorkspace   = !options.sshTarget.isEmpty();
+    qint64 resourceRequestId = 0;
+    QTimer resourceDeadline;
     resourceDeadline.setSingleShot(true);
     QString               resumeHint;
     QStringList           effortLevels{"off", "low", "medium", "high"};
@@ -189,6 +193,7 @@ bool QSocCliWorker::runAgentClientLoop(
         ghost.clear();
         inputWidget.setGhostText({});
     };
+    QString             searchDraft;
     QString             searchQuery;
     QString             searchResult;
     bool                searching = false;
@@ -218,9 +223,13 @@ bool QSocCliWorker::runAgentClientLoop(
         },
         QSocAgentFocus::supports(client.greeting()));
     const auto send = [&](const QString &method, const QJsonObject &values = QJsonObject()) {
-        client.send({{"id", client.nextId()}, {"method", method}, {"params", values}});
+        const auto id = client.nextId();
+        client.send({{"id", id}, {"method", method}, {"params", values}});
+        return id;
     };
     const auto dismissInterrupt = [&] {
+        interruptDeadline.stop();
+        interruptRequestId = 0;
         if (compositor.taskOverlay().mode() == QTuiTaskOverlay::Mode::ConfirmInterrupt)
             compositor.taskOverlay().close();
         interruptTarget = {};
@@ -369,11 +378,15 @@ bool QSocCliWorker::runAgentClientLoop(
             }
             if (type == "plan") {
                 compositor.printContent(event.text + "\n");
+                compositor.contentView().scrollToBottom();
+                menu.setHighlight(1);
                 items = {{"Approve & execute", {}, false}, {"Keep planning", {}, false}};
             } else if (type == "ask")
                 items.append({"Other…", "Type an answer", false});
             menu.setItems(items);
             menu.setSearchable(type == "menu");
+            if (type == "plan")
+                compositor.render(menu.lineCount());
             const int index = menu.exec();
             answer.insert("index", index);
             answer.insert("canceled", index < 0);
@@ -479,6 +492,10 @@ bool QSocCliWorker::runAgentClientLoop(
             case QSocAgentRuntimeEvent::Kind::QueuedRequest:
                 compositor.queuedList().addRequest(event.text);
                 compositor.invalidate();
+                break;
+            case QSocAgentRuntimeEvent::Kind::UserMessage:
+                dismissInterrupt();
+                compositor.render();
                 break;
             case QSocAgentRuntimeEvent::Kind::ProcessingQueued:
                 compositor.queuedList().removeRequest(event.text);
@@ -622,12 +639,31 @@ bool QSocCliWorker::runAgentClientLoop(
         history = savedHistory;
     historyPosition = history.size();
     statusBarWidget.setStatus("Ready");
+    connect(&interruptDeadline, &QTimer::timeout, &compositor, [&] {
+        interruptRequestId = 0;
+        compositor.printContent("Interrupt check timed out. No interrupt sent.\n");
+        compositor.render();
+    });
     connect(&resourceDeadline, &QTimer::timeout, &compositor, [&] {
         compositor.printContent("Resource query timed out. A reply is still pending.\n");
         compositor.render();
     });
     connect(&client, &QSocAgentDaemonClient::replyReceived, &compositor, [&](const QJsonObject &reply) {
-        if (resourceRequestId && reply.value("id").toInteger() == resourceRequestId) {
+        const auto replyId = reply.value("id").toInteger();
+        if (interruptRequestId && replyId == interruptRequestId) {
+            dismissInterrupt();
+            const auto target = reply.value("result").toObject();
+            if (reply.contains("error") || target.value("operation").toInteger(-1) < 0) {
+                compositor.printContent("Cannot verify the current operation. No interrupt sent.\n");
+            } else if (target.value("running").toBool() && running) {
+                interruptTarget.insert("operation", target.value("operation"));
+                compositor.taskOverlay().confirmInterrupt(
+                    target.value("deferred").toBool() || compositor.queuedList().lineCount() > 0);
+            }
+            compositor.render();
+            return;
+        }
+        if (resourceRequestId && replyId == resourceRequestId) {
             resourceRequestId = 0;
             resourceDeadline.stop();
             const auto result = reply.value("result").toObject();
@@ -664,8 +700,10 @@ bool QSocCliWorker::runAgentClientLoop(
         if (result.contains("persisted") && !result.value("persisted").toBool())
             compositor.printContent("Session persistence failed.\n");
         applySnapshot(result.value("snapshot").toObject());
-        if (reply.contains("error") || result.contains("handled") || result.contains("final_text")) {
-            running = false;
+        if ((reply.contains("error") && turnRequestId && replyId == turnRequestId)
+            || result.contains("handled") || result.contains("final_text")) {
+            turnRequestId = 0;
+            running       = false;
             dismissInterrupt();
             if (reply.contains("error"))
                 idleStatus = QStringLiteral("Request failed");
@@ -850,8 +888,9 @@ bool QSocCliWorker::runAgentClientLoop(
             statusBarWidget.setStatus(QStringLiteral("Reasoning"));
             statusBarWidget.startTimers();
         }
+        qint64 submitted = 0;
         if (client.hasCapability("submit")) {
-            send("submit", {{"input", expanded}});
+            submitted = send("submit", {{"input", expanded}});
         } else {
             /* Legacy daemon fallback: echo recognized `/` or `#` commands locally. */
             if (command && !expanded.startsWith(QLatin1Char('!'))) {
@@ -860,38 +899,38 @@ bool QSocCliWorker::runAgentClientLoop(
                 echo.text = text;
                 renderer.apply(echo);
             }
-            send(command ? "command" : "turn", {{"input", expanded}});
+            submitted = send(command ? "command" : "turn", {{"input", expanded}});
         }
+        if (!running)
+            turnRequestId = submitted;
         running = true;
         compositor.render();
     });
-    bool       interruptPreparing = false;
-    const auto escape             = [&] {
-        if (interruptPreparing)
-            return true;
-        if (searching) {
+    const auto escape = [&] {
+        auto &overlay = compositor.taskOverlay();
+        if (interruptRequestId) {
+            dismissInterrupt();
+        } else if (overlay.mode() != QTuiTaskOverlay::Mode::Hidden) {
+            overlay.handleKey(Qt::Key_Escape, false);
+        } else if (searching) {
             searching = false;
             inputMonitor.setSubmitBlocked(false);
             inputWidget.setSearchMode(false, {}, {}, false);
-            inputMonitor.setInputBuffer(draft);
-        } else if (compositor.taskOverlay().mode() != QTuiTaskOverlay::Mode::Hidden)
-            compositor.taskOverlay().handleKey(Qt::Key_Escape, false);
-        else if (compositor.completionPopup().isVisible()) {
+            inputMonitor.setInputBuffer(searchDraft);
+        } else if (compositor.completionPopup().isVisible()) {
             hideCompletion();
             compositor.invalidate();
         } else if (!focus.escape()) {
-            interruptPreparing = true;
-            const auto done    = qScopeGuard([&] { interruptPreparing = false; });
-            interruptTarget    = {};
-            if (client.hasCapability("interrupt_confirmation")) {
-                const auto reply  = client.request("interrupt_state", {});
-                const auto target = reply.value("result").toObject();
-                if (!target.value("running").toBool())
-                    return false;
-                interruptTarget.insert("operation", target.value("operation"));
-            } else if (!running)
+            if (!running)
                 return false;
-            compositor.taskOverlay().confirmInterrupt();
+            dismissInterrupt();
+            hideCompletion();
+            if (client.hasCapability("interrupt_confirmation")) {
+                interruptRequestId = send("interrupt_state");
+                interruptDeadline.start(3000);
+            } else {
+                overlay.confirmInterrupt(compositor.queuedList().lineCount() > 0);
+            }
         }
         compositor.render();
         return true;
@@ -930,7 +969,7 @@ bool QSocCliWorker::runAgentClientLoop(
                 false);
             return;
         }
-        if (key != 'A' && key != 'B')
+        if (searching || (key != 'A' && key != 'B'))
             return;
         if (compositor.completionPopup().isVisible()) {
             compositor.completionPopup().moveHighlight(key == 'A' ? -1 : 1);
@@ -945,8 +984,8 @@ bool QSocCliWorker::runAgentClientLoop(
     });
     connect(&inputMonitor, &QAgentInputMonitor::historySearchRequested, &inputMonitor, [&] {
         if (!searching) {
-            draft       = inputMonitor.getInputBuffer();
-            searchQuery = draft;
+            searchDraft = inputMonitor.getInputBuffer();
+            searchQuery = searchDraft;
             historySearch.reset();
             hideCompletion();
             searching = true;
@@ -1086,6 +1125,11 @@ bool QSocCliWorker::runAgentClientLoop(
     inputMonitor.setExternalKeyConsumer([&](int key) {
         if (key == Qt::Key_Escape)
             return escape();
+        if (interruptRequestId) {
+            dismissInterrupt();
+            if (key == Qt::Key_Return || key == '\r' || key == (int(Qt::CTRL) | Qt::Key_C))
+                return true;
+        }
         if (compositor.taskOverlay().mode() != QTuiTaskOverlay::Mode::Hidden) {
             if (key == (int(Qt::CTRL) | Qt::Key_B)
                 && compositor.taskOverlay().mode() != QTuiTaskOverlay::Mode::ConfirmInterrupt) {
@@ -1096,9 +1140,8 @@ bool QSocCliWorker::runAgentClientLoop(
                 .handleKey(key < 128 ? QChar::fromLatin1(char(key)).toUpper().unicode() : key, false);
             return true;
         }
-        if ((key == Qt::Key_Return || key == '\r' || key == '\n')
-            && inputMonitor.getInputBuffer().isEmpty() && !ghost.isEmpty() && !searching && !running
-            && !focus.active()) {
+        if ((key == Qt::Key_Return || key == '\r') && inputMonitor.getInputBuffer().isEmpty()
+            && !ghost.isEmpty() && !searching && !running && !focus.active()) {
             QTimer::singleShot(0, &inputMonitor, [&, accepted = ghost] {
                 if (ghost != accepted || running || searching || focus.active()
                     || !inputMonitor.getInputBuffer().isEmpty())

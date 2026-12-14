@@ -12,7 +12,7 @@ int QTuiCompletionPopup::lineCount() const
     if (!visible || items.isEmpty()) {
         return 0;
     }
-    int visibleItems = qMin(static_cast<int>(items.size()), MAX_VISIBLE_ITEMS);
+    int visibleItems = qMin(static_cast<int>(items.size()), itemLimit);
     return visibleItems + 2; /* title + items + footer */
 }
 
@@ -22,7 +22,7 @@ void QTuiCompletionPopup::render(QTuiScreen &screen, int startY, int width)
         return;
     }
 
-    int visibleItems = qMin(static_cast<int>(items.size()), MAX_VISIBLE_ITEMS);
+    int visibleItems = qMin(static_cast<int>(items.size()), itemLimit);
 
     /* Compute box width from longest visible item (plus its hint, if any) */
     int maxItemW = QTuiText::visualWidth(title) + 4;
@@ -101,6 +101,15 @@ void QTuiCompletionPopup::render(QTuiScreen &screen, int startY, int width)
         MENU_BG_NORMAL);
 }
 
+void QTuiCompletionPopup::setMaxHeight(int rows)
+{
+    const int limit = qBound(1, rows - 2, MAX_VISIBLE_ITEMS);
+    if (limit == itemLimit)
+        return;
+    itemLimit = limit;
+    adjustViewport();
+}
+
 void QTuiCompletionPopup::setVisible(bool visible)
 {
     this->visible = visible;
@@ -150,14 +159,14 @@ void QTuiCompletionPopup::moveHighlight(int delta)
 void QTuiCompletionPopup::adjustViewport()
 {
     int total = static_cast<int>(items.size());
-    if (total <= MAX_VISIBLE_ITEMS) {
+    if (total <= itemLimit) {
         viewStart = 0;
         return;
     }
     if (highlight < viewStart) {
         viewStart = highlight;
-    } else if (highlight >= viewStart + MAX_VISIBLE_ITEMS) {
-        viewStart = highlight - MAX_VISIBLE_ITEMS + 1;
+    } else if (highlight >= viewStart + itemLimit) {
+        viewStart = highlight - itemLimit + 1;
     }
-    viewStart = qBound(0, viewStart, total - MAX_VISIBLE_ITEMS);
+    viewStart = qBound(0, viewStart, total - itemLimit);
 }

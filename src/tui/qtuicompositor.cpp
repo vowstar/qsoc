@@ -624,7 +624,7 @@ void QTuiCompositor::scrollContentDown(int lines)
     scrollView.scrollDown(lines);
 }
 
-void QTuiCompositor::render()
+void QTuiCompositor::render(int menuRows)
 {
     if (!active) {
         return;
@@ -632,6 +632,7 @@ void QTuiCompositor::render()
 
     screen.clear();
     recalculateLayout();
+    layout.contentHeight = qMax(1, layout.contentHeight - menuRows);
 
     renderTitle();
     renderTopBanner();
@@ -640,8 +641,11 @@ void QTuiCompositor::render()
     renderQueued();
     renderCompletionPopup();
     renderStatusBar();
-    renderSeparator();
-    renderInput();
+    const bool confirming = taskOverlayWidget.mode() == QTuiTaskOverlay::Mode::ConfirmInterrupt;
+    if (!confirming) {
+        renderSeparator();
+        renderInput();
+    }
     renderTaskOverlay();
 
     /* Overlay selection highlight after all widgets so selected cells
@@ -664,6 +668,12 @@ void QTuiCompositor::render()
     const QString graphicsOverlay = scrollView.collectGraphicsLayer(screen.writtenRows());
     if (!graphicsOverlay.isEmpty()) {
         fputs(graphicsOverlay.toUtf8().constData(), stdout);
+    }
+
+    if (confirming) {
+        fputs("\033[?25l", stdout);
+        fflush(stdout);
+        return;
     }
 
     /* Park real cursor at input line for IME support.
@@ -749,16 +759,15 @@ void QTuiCompositor::recalculateLayout()
      * screen. Tell the input widget the current width first so soft-wrap
      * can be reflected in the visual row count. */
     inputWidget.setTerminalWidth(totalW);
-    int inputH    = inputWidget.lineCount();
-    int maxInputH = qMax(1, totalH / 3);
-    inputH        = qBound(1, inputH, maxInputH);
-
-    /* Fixed regions at bottom (from bottom up) — inputRow is the TOP of input area */
+    const bool confirming = taskOverlayWidget.mode() == QTuiTaskOverlay::Mode::ConfirmInterrupt;
+    inputWidget.setMaxVisibleLines(confirming ? 1 : totalH / 3);
+    const int inputH    = inputWidget.lineCount();
     layout.inputRow     = totalH - inputH;
     layout.separatorRow = layout.inputRow - 1;
-    layout.statusRow    = layout.separatorRow - 1;
+    layout.statusRow    = layout.separatorRow - statusBarWidget.lineCount();
 
     /* Completion popup: appears just above the status bar when visible */
+    popupWidget.setMaxHeight(layout.statusRow);
     int popupLines    = popupWidget.lineCount();
     layout.popupStart = layout.statusRow - popupLines;
 
@@ -837,8 +846,8 @@ void QTuiCompositor::renderCompletionPopup()
 void QTuiCompositor::renderTaskOverlay()
 {
     if (taskOverlayWidget.mode() == QTuiTaskOverlay::Mode::ConfirmInterrupt) {
-        taskOverlayWidget.setMaxHeight(screen.height() - 2);
-        taskOverlayWidget.render(screen, 1, screen.width());
+        taskOverlayWidget.setMaxHeight(screen.height());
+        taskOverlayWidget.render(screen, layout.separatorRow, screen.width());
         return;
     }
     if (taskOverlayWidget.mode() == QTuiTaskOverlay::Mode::Hidden) {
@@ -848,6 +857,16 @@ void QTuiCompositor::renderTaskOverlay()
     }
     taskOverlayWidget.setTerminalWidth(screen.width());
     taskOverlayWidget.setMaxHeight(qMax(0, layout.contentHeight));
+    if (!taskOverlayWidget.lineCount()) {
+        const int row = qMax(0, layout.separatorRow);
+        screen.putString(
+            0,
+            row,
+            QTuiText::truncate(
+                QStringLiteral("Esc back | Expand terminal to view tasks"), screen.width()),
+            true);
+        return;
+    }
     taskOverlayWidget.render(screen, layout.contentStart, screen.width());
 }
 

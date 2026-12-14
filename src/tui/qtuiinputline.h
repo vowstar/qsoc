@@ -36,6 +36,7 @@ public:
      *          is ignored.
      */
     void setTerminalWidth(int cols);
+    void setMaxVisibleLines(int rows);
 
     /**
      * @brief Set the dim placeholder shown on an empty, non-search input line.
@@ -103,11 +104,14 @@ private:
     };
 
     QVector<VisualRow> buildVisualRows() const;
+    int                cursorRowIndex(const QVector<VisualRow> &rows) const;
+    int                firstVisibleRow(int total, int cursorRow) const;
     int                takeFitChars(int startIdx, int capacity) const;
 
     QString text;
-    int     cursorPos     = 0;
-    int     terminalWidth = 80;
+    int     cursorPos       = 0;
+    int     terminalWidth   = 80;
+    int     maxVisibleLines = MAX_VISIBLE_LINES;
     QString placeholder;
     QString trailingHint;
     QString ghostText;

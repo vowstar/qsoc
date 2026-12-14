@@ -45,7 +45,9 @@ private slots:
         QSignalSpy pages(&monitor, &QAgentInputMonitor::pageKey);
         QSignalSpy interrupted(&monitor, &QAgentInputMonitor::ctrlCPressed);
         for (const auto &sequence :
-             {QByteArray("\033[5~"),
+             {QByteArray("\033[Z"),
+              QByteArray("\033[3~"),
+              QByteArray("\033[5~"),
               QByteArray("\033[6~"),
               QByteArray("\033[D"),
               QByteArray("\033[H"),
@@ -57,6 +59,8 @@ private slots:
               QByteArray("\003"),
               QByteArray("\033\033")})
             monitor.processBytes(sequence.constData(), sequence.size());
+        QVERIFY(keys.contains(Qt::Key_Backtab));
+        QVERIFY(keys.contains(Qt::Key_Delete));
         QVERIFY(keys.contains(Qt::Key_PageUp));
         QVERIFY(keys.contains(Qt::Key_PageDown));
         QVERIFY(keys.contains(Qt::Key_Left));

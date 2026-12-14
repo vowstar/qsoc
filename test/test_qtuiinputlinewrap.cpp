@@ -206,6 +206,50 @@ private slots:
         QCOMPARE(rowOf(next, 0, 40).trimmed(), QStringLiteral("[Queued 1/3] review"));
     }
 
+    void shortViewportFollowsCursor()
+    {
+        QTuiInputLine line;
+        const QString text = QStringLiteral("first\nsecond\nthird\nfourth\nlast");
+        line.setText(text);
+        line.setTerminalWidth(20);
+        line.setMaxVisibleLines(2);
+        QCOMPARE(line.lineCount(), 2);
+        for (const auto &word : text.split(QLatin1Char('\n'))) {
+            line.setCursorPos(text.indexOf(word) + 1);
+            QTuiScreen screen(20, 4);
+            line.render(screen, 1, 20);
+            QVERIFY(line.cursorLine() >= 0 && line.cursorLine() < line.lineCount());
+            QCOMPARE(line.cursorColumn(), 3);
+            QCOMPARE(rowOf(screen, 1 + line.cursorLine(), 20).mid(2).trimmed(), word);
+            QVERIFY(rowOf(screen, 3, 20).trimmed().isEmpty());
+        }
+        line.setMaxVisibleLines(9);
+        QCOMPARE(line.lineCount(), 5);
+        QCOMPARE(line.cursorLine(), 4);
+    }
+
+    void oneRowViewportFollowsSoftWrapAndBlankLine()
+    {
+        QTuiInputLine line;
+        const QString text = QStringLiteral("abcdefghij\n");
+        line.setText(text);
+        line.setTerminalWidth(8);
+        line.setMaxVisibleLines(0);
+        QCOMPARE(line.lineCount(), 1);
+        line.setCursorPos(6);
+        QTuiScreen wrapped(8, 1);
+        line.render(wrapped, 0, 8);
+        QCOMPARE(rowOf(wrapped, 0, 8).trimmed(), QStringLiteral("ghij"));
+        QCOMPARE(line.cursorLine(), 0);
+        QCOMPARE(line.cursorColumn(), 0);
+        line.setCursorPos(text.size());
+        QTuiScreen blank(8, 1);
+        line.render(blank, 0, 8);
+        QCOMPARE(rowOf(blank, 0, 8).trimmed(), QStringLiteral("."));
+        QCOMPARE(line.cursorLine(), 0);
+        QCOMPARE(line.cursorColumn(), 2);
+    }
+
     void scrollKeepsLastVisibleLines()
     {
         QTuiInputLine line;

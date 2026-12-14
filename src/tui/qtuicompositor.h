@@ -114,7 +114,7 @@ public:
     void dismissTopBanner();
 
     /* Force full redraw */
-    void render();
+    void render(int menuRows = 0);
 
     /* Invalidate screen buffer (force full repaint on next render) */
     void invalidate();

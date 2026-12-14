@@ -197,6 +197,11 @@ private:
 
     void sendEvent(const QSocAgentRuntimeEvent &event)
     {
+        /* A single RPC can consume several user requests before idle compaction. */
+        using Kind = QSocAgentRuntimeEvent::Kind;
+        if (event.kind == Kind::UserMessage || event.kind == Kind::RunComplete
+            || event.kind == Kind::RunAborted || event.kind == Kind::RunError)
+            ++operation_;
         const json    wire = event.toJson();
         QJsonDocument doc  = QJsonDocument::fromJson(QByteArray::fromStdString(wire.dump()));
         QJsonObject   envelope;
@@ -388,8 +393,10 @@ private:
         result.insert(QStringLiteral("persisted"), turn.persistedOk);
         result.insert("snapshot", snapshot());
         sendReply(id, result);
-        if (!disconnected_ && !turn.aborted && !turn.error)
+        if (!disconnected_ && !turn.aborted && !turn.error) {
+            ++operation_;
             runtime_->finishTurnMaintenance();
+        }
     }
 
     QJsonObject askFrontend(const QString &type, const QString &text, json data = json::object())
@@ -546,7 +553,9 @@ private:
             return;
         }
         if (method == QStringLiteral("interrupt_state")) {
-            sendReply(id, {{"operation", operation_}, {"running", busy_}});
+            sendReply(
+                id,
+                {{"operation", operation_}, {"running", busy_}, {"deferred", !deferred_.isEmpty()}});
             return;
         }
         if (runtime_ && method == "complete") {

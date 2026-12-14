@@ -166,7 +166,7 @@ int QTuiInputLine::lineCount() const
     }
     QVector<VisualRow> rows  = buildVisualRows();
     int                total = rows.isEmpty() ? 1 : static_cast<int>(rows.size());
-    return qMin(total, MAX_VISIBLE_LINES);
+    return qMin(total, maxVisibleLines);
 }
 
 void QTuiInputLine::render(QTuiScreen &screen, int startY, int width)
@@ -206,8 +206,8 @@ void QTuiInputLine::render(QTuiScreen &screen, int startY, int width)
     terminalWidth           = saved;
 
     int total    = static_cast<int>(rows.size());
-    int firstVis = (total > MAX_VISIBLE_LINES) ? total - MAX_VISIBLE_LINES : 0;
-    int visCount = qMin(total - firstVis, MAX_VISIBLE_LINES);
+    int firstVis = firstVisibleRow(total, cursorRowIndex(rows));
+    int visCount = qMin(total, maxVisibleLines);
 
     for (int row = 0; row < visCount; row++) {
         const VisualRow &vrow    = rows[firstVis + row];
@@ -258,35 +258,32 @@ void QTuiInputLine::setCursorPos(int pos)
     cursorPos  = qBound(0, pos, maxPos);
 }
 
+void QTuiInputLine::setMaxVisibleLines(int rows)
+{
+    maxVisibleLines = qBound(1, rows, MAX_VISIBLE_LINES);
+}
+
+int QTuiInputLine::cursorRowIndex(const QVector<VisualRow> &rows) const
+{
+    /* A soft wrap shares its boundary with the next row. A newline occupies its own offset. */
+    int index = 0;
+    while (index + 1 < rows.size() && rows[index + 1].contentStart <= cursorPos)
+        ++index;
+    return index;
+}
+
+int QTuiInputLine::firstVisibleRow(int total, int cursorRow) const
+{
+    return qBound(0, cursorRow - maxVisibleLines / 2, qMax(0, total - maxVisibleLines));
+}
+
 int QTuiInputLine::cursorLine() const
 {
-    if (searchMode) {
+    if (searchMode)
         return 0;
-    }
-    QVector<VisualRow> rows = buildVisualRows();
-    if (rows.isEmpty()) {
-        return 0;
-    }
-    int total    = static_cast<int>(rows.size());
-    int firstVis = (total > MAX_VISIBLE_LINES) ? total - MAX_VISIBLE_LINES : 0;
-
-    /* Find the visual row whose [contentStart, contentStart+contentLen]
-     * range contains cursorPos. The cursor at a row's right edge belongs
-     * to that row when it is the final visual row of its logical line
-     * (otherwise it logically belongs to the start of the next row). */
-    int found = total - 1;
-    for (int i = 0; i < total; i++) {
-        const VisualRow &vrow                  = rows[i];
-        int              rowEnd                = vrow.contentStart + vrow.contentLen;
-        bool             isLastVisualOfLogical = (i == total - 1) || (rows[i + 1].promptWidth > 0);
-        if (cursorPos < rowEnd || (cursorPos == rowEnd && isLastVisualOfLogical)) {
-            found = i;
-            break;
-        }
-    }
-
-    int visRow = found - firstVis;
-    return qBound(0, visRow, MAX_VISIBLE_LINES - 1);
+    const auto rows  = buildVisualRows();
+    const int  index = cursorRowIndex(rows);
+    return index - firstVisibleRow(static_cast<int>(rows.size()), index);
 }
 
 int QTuiInputLine::cursorColumn() const
@@ -301,18 +298,7 @@ int QTuiInputLine::cursorColumn() const
     if (rows.isEmpty()) {
         return 0;
     }
-    int total = static_cast<int>(rows.size());
-    int found = total - 1;
-    for (int i = 0; i < total; i++) {
-        const VisualRow &vrow                  = rows[i];
-        int              rowEnd                = vrow.contentStart + vrow.contentLen;
-        bool             isLastVisualOfLogical = (i == total - 1) || (rows[i + 1].promptWidth > 0);
-        if (cursorPos < rowEnd || (cursorPos == rowEnd && isLastVisualOfLogical)) {
-            found = i;
-            break;
-        }
-    }
-    const VisualRow &vrow = rows[found];
+    const VisualRow &vrow = rows[cursorRowIndex(rows)];
     int     clamp  = qBound(vrow.contentStart, cursorPos, vrow.contentStart + vrow.contentLen);
     QString before = text.mid(vrow.contentStart, clamp - vrow.contentStart);
     return vrow.promptWidth + QTuiText::visualWidth(before);

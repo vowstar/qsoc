@@ -516,9 +516,10 @@ Shell commands are not gated by a fixed allowlist; each one is judged by
 a separate LLM safety classifier and blocked (with a reason) if it could
 change state. The parent agent explores and clarifies with `ask_user`
 across as many rounds as needed, then calls `exit_plan_mode` to present a
-plan. You approve it or keep planning. On approval the agent leaves plan
-mode, the plan is saved to `<project>/.qsoc/plans/<session>.md`, and a budget-capped
-copy is added at the start of the next turn. It is added again after context
+plan. The menu initially selects `Keep planning`. Choose `Approve & execute`
+to accept. The agent then leaves plan mode and saves the plan to
+`<project>/.qsoc/plans/<session>.md`. A budget-capped copy is added at
+the start of the next turn. It is added again after context
 compaction removes it. A newer approved plan replaces the old one.
 
 If the parent model ends a plan-mode turn by writing prose instead of calling
@@ -724,16 +725,17 @@ Completion and interrupt:
 
 Input typed while the agent is still starting, *Enter* included, is kept.
 While the agent is executing, *Enter* submits input for the next iteration and
-*ESC* opens an interrupt confirmation. Press `y` to interrupt. *Esc*, *Enter*,
-`n`, or *Ctrl+C* closes the confirmation and keeps the operation running.
-The input draft is preserved. Closing a task panel or child view never interrupts
-the main operation. *Ctrl+C* on the main view remains a direct interrupt.
+*Esc* temporarily replaces the input area with a two-line confirmation.
+The current operation keeps running. Press `y` to interrupt it. Changes already
+made remain in place. With queued input, the next request can start immediately.
+*Esc*, *Enter*, `n`, or *Ctrl+C* dismisses the prompt and restores your draft.
+If the actions do not fit, enlarge the terminal or press *Esc* to return.
+A confirmation expires when the next request starts. Closing a task panel
+or child view never interrupts the main operation. *Ctrl+C* on the main view remains a direct interrupt.
 A `[Suggestion]` is unsent. Press *Tab* to edit it or *Enter* to send it.
 Typing replaces the suggestion with your draft. Input marked `[Queued]`
-waits below the transcript and enters
-it as a separate prompt when the agent reads it. With queued input, the agent
-stops the current step and continues with that input; otherwise it stops the
-run. Conversation history and completed tool results are preserved. The active
+waits below the transcript until the agent reads it as a separate prompt.
+Conversation history and completed tool results are preserved. The active
 tool may already have changed external state.
 
 Confirming an interrupt also stops a running remote `bash` call, `!` line or SFTP

@@ -22,6 +22,16 @@ static constexpr int FG_NORMAL    = 223; /* warm cream      — item text */
 static constexpr int FG_HINT      = 246; /* neutral gray    — hint + footer */
 static constexpr int FG_HIGHLIGHT = 214; /* amber           — selected item */
 
+static QString fitMenuLine(const QString &line, int menuW, int width)
+{
+    if (width < 3 && QTuiText::visualWidth(line) > width) {
+        return QString(qMax(0, width), QLatin1Char('.'));
+    }
+    QString result = QTuiText::truncate(line, width);
+    result += QString(qMax(0, menuW - QTuiText::visualWidth(result)), QLatin1Char(' '));
+    return result;
+}
+
 int QTuiMenu::lineCount() const
 {
     /* title + items + footer */
@@ -33,14 +43,10 @@ void QTuiMenu::render(QTuiScreen &screen, int startY, int width)
     int menuW = qMin(computeBoxWidth(), width);
 
     /* Title row */
-    QString titleLine = QStringLiteral("  ") + title;
-    while (QTuiText::visualWidth(titleLine) < menuW) {
-        titleLine += QLatin1Char(' ');
-    }
     screen.putString(
         0,
         startY,
-        titleLine.left(width),
+        fitMenuLine(QStringLiteral("  ") + title, menuW, width),
         true,
         false,
         false,
@@ -57,26 +63,20 @@ void QTuiMenu::render(QTuiScreen &screen, int startY, int width)
         if (!item.hint.isEmpty()) {
             body += QStringLiteral(" ") + item.hint;
         }
-        QString line = num + body;
-        while (QTuiText::visualWidth(line) < menuW) {
-            line += QLatin1Char(' ');
-        }
-        bool        isHL  = (idx == highlighted && colorEnabled);
-        QTuiFgColor fgCol = isHL ? static_cast<QTuiFgColor>(FG_HIGHLIGHT)
-                                 : static_cast<QTuiFgColor>(FG_NORMAL);
-        auto        bgCol = static_cast<QTuiBgColor>(isHL ? BG_HIGHLIGHT : BG_NORMAL);
-        screen.putString(0, startY + 1 + idx, line.left(width), isHL, false, false, fgCol, bgCol);
+        const QString line  = fitMenuLine(num + body, menuW, width);
+        bool          isHL  = (idx == highlighted && colorEnabled);
+        QTuiFgColor   fgCol = isHL ? static_cast<QTuiFgColor>(FG_HIGHLIGHT)
+                                   : static_cast<QTuiFgColor>(FG_NORMAL);
+        auto          bgCol = static_cast<QTuiBgColor>(isHL ? BG_HIGHLIGHT : BG_NORMAL);
+        screen.putString(0, startY + 1 + idx, line, isHL, false, false, fgCol, bgCol);
     }
 
     /* Footer */
     QString hint = QString("  1-%1/Up/Down+Enter/Click/ESC").arg(items.size());
-    while (QTuiText::visualWidth(hint) < menuW) {
-        hint += QLatin1Char(' ');
-    }
     screen.putString(
         0,
         startY + 1 + static_cast<int>(items.size()),
-        hint.left(width),
+        fitMenuLine(hint, menuW, width),
         false,
         true,
         false,
@@ -150,6 +150,7 @@ int QTuiMenu::exec()
     const int maxVisibleItems = qMax(1, termH - 5);
     const int visibleCount    = qMin(itemsTotal, maxVisibleItems);
     const int menuH           = visibleCount + 2;
+    const int menuW           = qMin(computeBoxWidth(), termW);
     int       startY          = termH - 3 - menuH;
     if (startY < 1) {
         startY = 1;
@@ -201,7 +202,6 @@ int QTuiMenu::exec()
     /* Render overlay using 256-palette background colours directly. */
     auto renderOverlay = [&]() {
         ensureHighlightVisible();
-        int menuW = qMin(computeBoxWidth(), termW);
 
         for (int row = 0; row < menuH && (startY + row) < termH; row++) {
             fprintf(stdout, "\033[%d;1H\033[2K", startY + row + 1);
@@ -271,10 +271,7 @@ int QTuiMenu::exec()
             }
 
             /* Pad to menu width and print. */
-            while (QTuiText::visualWidth(line) < menuW) {
-                line += QLatin1Char(' ');
-            }
-            fputs(line.left(termW).toUtf8().constData(), stdout);
+            fputs(fitMenuLine(line, menuW, termW).toUtf8().constData(), stdout);
             fputs("\033[0m", stdout);
         }
         fputs("\033[?25l", stdout);
@@ -416,20 +413,29 @@ int QTuiMenu::exec()
                         /* Parse btn;col;row */
                         QList<QByteArray> parts = params.split(';');
                         if (parts.size() == 3 && mch == 'M') {
-                            int btnFlags = parts[0].toInt();
-                            int mouseRow = parts[2].toInt(); /* 1-based */
-                            if ((btnFlags & 3) == 0 && !(btnFlags & 64)) {
-                                int visibleRow = mouseRow - startY - 1;
-                                int visIdx     = scrollOffset + visibleRow;
-                                if (visibleRow >= 0 && visibleRow < visibleCount && visIdx >= 0
-                                    && visIdx < filteredIndices.size()) {
+                            bool      valid    = false;
+                            const int btnFlags = parts[0].toInt(&valid);
+                            if (!valid || btnFlags < 0) {
+                                continue;
+                            }
+                            /* Ignore modifier bits, but keep motion and button bits. */
+                            const int button = btnFlags & ~(4 | 8 | 16);
+                            if (button == 0) {
+                                const int col      = parts[1].toInt();
+                                const int row      = parts[2].toInt();
+                                const int firstRow = startY + 2; /* SGR is 1-based, skip title. */
+                                if (col < 1 || col > menuW || row < firstRow
+                                    || row >= firstRow + visibleCount) {
+                                    continue;
+                                }
+                                const int visIdx = scrollOffset + (row - firstRow);
+                                if (visIdx < filteredIndices.size()) {
                                     highlighted = visIdx;
                                     acceptCurrent();
                                 }
                             }
-                            if (btnFlags & 64) {
-                                int dir = btnFlags & 1;
-                                if (dir == 0) {
+                            if (button == 64 || button == 65) {
+                                if (button == 64) {
                                     moveUp();
                                 } else {
                                     moveDown();

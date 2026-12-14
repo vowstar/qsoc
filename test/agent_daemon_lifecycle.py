@@ -26,6 +26,7 @@ BIN = Path(sys.argv.pop(1)).resolve()
 
 class Mock(http.server.BaseHTTPRequestHandler):
     requests = []
+    gates = []
     delay = 0.1
     tool = None
 
@@ -35,6 +36,11 @@ class Mock(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.requests.append(request)
+        if self.gates:
+            arrived, release = self.gates.pop(0)
+            arrived.set()
+            if not release.wait(5):
+                return
         time.sleep(3 if 'SLOWTURN' in json.dumps(request.get('messages', [])) else self.delay)
         call = None
         if self.tool and not any(m.get('role') == 'tool' for m in request.get('messages', [])):
@@ -144,6 +150,7 @@ agent:
         self.processes = []
         self.clients = []
         Mock.requests = []
+        Mock.gates = []
         Mock.delay = 0.1
         Mock.tool = None
 
@@ -275,6 +282,43 @@ agent:
         self.assertTrue(result['aborted'])
         self.assertLess(time.monotonic() - started, 1.5)
         self.assertIsNone(daemon.poll())
+
+    def test_interrupt_does_not_follow_queued_input_or_maintenance(self):
+        config = Path(self.env['QSOC_HOME']) / 'qsoc.yml'
+        config.write_text(config.read_text().replace('session_title: false', 'session_title: true'))
+        _, path = self.daemon()
+        client = self.client(path)
+        gates = [(threading.Event(), threading.Event()) for _ in range(3)]
+        for _, release in gates:
+            self.addCleanup(release.set)
+        Mock.gates = gates.copy()
+
+        def active_operation(index):
+            self.assertTrue(gates[index][0].wait(5))
+            state = client.call('interrupt_state')['result']
+            self.assertTrue(state['running'])
+            return state['operation']
+
+        turn = client.send('turn', {'input': 'first request'})
+        first = active_operation(0)
+        self.assertTrue(client.call('submit', {'input': 'second request'})['result']['queued'])
+        self.assertEqual(client.call('interrupt_state')['result']['operation'], first)
+        gates[0][1].set()
+
+        second = active_operation(1)
+        self.assertNotEqual(first, second)
+        self.assertTrue(any(m.get('content') == 'second request' for m in Mock.requests[-1]['messages']))
+        self.assertFalse(client.call('abort', {'operation': first})['result']['ok'])
+        gates[1][1].set()
+        result = client.reply(turn)['result']
+        self.assertFalse(result['aborted'])
+        self.assertFalse(result['error'])
+
+        maintenance = active_operation(2)
+        self.assertNotEqual(second, maintenance)
+        self.assertFalse(client.call('abort', {'operation': second})['result']['ok'])
+        self.assertTrue(client.call('abort', {'operation': maintenance})['result']['ok'])
+        gates[2][1].set()
 
     def test_model_effort_and_help(self):
         _, path = self.daemon()

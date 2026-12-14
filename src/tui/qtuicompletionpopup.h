@@ -24,6 +24,7 @@ public:
     int  lineCount() const override;
     void render(QTuiScreen &screen, int startY, int width) override;
 
+    void setMaxHeight(int rows);
     void setVisible(bool visible);
     bool isVisible() const { return visible; }
 
@@ -51,6 +52,7 @@ private:
     QStringList hints;
     int         highlight = 0;
     int         viewStart = 0;
+    int         itemLimit = MAX_VISIBLE_ITEMS;
     QString     title     = QStringLiteral("@file");
 
     /* Keep highlighted item within the visible viewport */

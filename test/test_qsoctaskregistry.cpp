@@ -328,18 +328,68 @@ private slots:
         for (const int key :
              {int(Qt::Key_Escape), int(Qt::Key_Return), int(Qt::Key_N), int(Qt::CTRL) | Qt::Key_C}) {
             overlay.confirmInterrupt();
-            QVERIFY(renderText(overlay).contains(QStringLiteral("Y interrupt")));
+            QCOMPARE(overlay.lineCount(), 2);
+            const auto text = renderText(overlay);
+            QVERIFY(text.contains(QStringLiteral("[Y] Interrupt")));
+            QVERIFY(text.contains(QStringLiteral("[Enter/Esc] Keep running")));
+            QVERIFY(text.contains(QStringLiteral("Changes remain")));
             overlay.handleKey(key, false);
             QCOMPARE(overlay.mode(), QTuiTaskOverlay::Mode::Hidden);
             QCOMPARE(confirmed.size(), 0);
         }
-        overlay.confirmInterrupt();
+        overlay.confirmInterrupt(true);
+        QVERIFY(renderText(overlay).contains("Queued input runs next"));
         overlay.handleKey(Qt::Key_X, false);
         QCOMPARE(overlay.mode(), QTuiTaskOverlay::Mode::ConfirmInterrupt);
         overlay.handleKey(Qt::Key_Y, false);
         QCOMPARE(confirmed.size(), 1);
         overlay.handleKey(Qt::Key_Y, false);
         QCOMPARE(confirmed.size(), 1);
+    }
+
+    void interruptNeedsVisibleActions()
+    {
+        QTuiTaskOverlay overlay;
+        QSignalSpy      confirmed(&overlay, &QTuiTaskOverlay::interruptConfirmed);
+        overlay.confirmInterrupt();
+        overlay.handleKey(Qt::Key_Y, false);
+        QCOMPARE(confirmed.size(), 0);
+        for (int width : {16, 24, 39, 40, 80}) {
+            overlay.setMaxHeight(2);
+            const auto text = renderText(overlay, width);
+            QVERIFY(text.contains("Esc"));
+            QVERIFY(text.contains("Y stop") || text.contains("[Y] Interrupt"));
+        }
+        for (int height : {1, 0}) {
+            overlay.setMaxHeight(height);
+            renderText(overlay);
+            overlay.handleKey(Qt::Key_Y, false);
+            QCOMPARE(confirmed.size(), 0);
+        }
+        overlay.setMaxHeight(2);
+        QVERIFY(renderText(overlay, 12).contains("Esc back"));
+        overlay.handleKey(Qt::Key_Y, false);
+        QCOMPARE(confirmed.size(), 0);
+        overlay.handleKey(Qt::Key_Escape, false);
+        QCOMPARE(overlay.mode(), QTuiTaskOverlay::Mode::Hidden);
+    }
+
+    void hiddenTaskListCannotStopTheSelection()
+    {
+        QSocTaskRegistry registry;
+        FakeTaskSource   source;
+        source.tag = "fake";
+        source.rows.append(makeRow("job"));
+        registry.registerSource(&source);
+        QTuiTaskOverlay overlay;
+        overlay.setRegistry(&registry);
+        overlay.open();
+        overlay.setMaxHeight(4);
+        QCOMPARE(overlay.lineCount(), 0);
+        overlay.handleKey(Qt::Key_X, false);
+        QVERIFY(source.lastKilledId.isEmpty());
+        overlay.handleKey(Qt::Key_Escape, false);
+        QCOMPARE(overlay.mode(), QTuiTaskOverlay::Mode::Hidden);
     }
 
     void logReadingSurvivesRefreshAndTaskRemoval()

@@ -571,6 +571,8 @@ void QAgentInputMonitor::processEscSequence()
                            : escBuffer == "\033[D"                           ? Qt::Key_Left
                            : escBuffer == "\033[H" || escBuffer == "\033[1~" ? Qt::Key_Home
                            : escBuffer == "\033[F" || escBuffer == "\033[4~" ? Qt::Key_End
+                           : escBuffer == "\033[Z"                           ? Qt::Key_Backtab
+                           : escBuffer == "\033[3~"                          ? Qt::Key_Delete
                            : escBuffer == "\033[5~"                          ? Qt::Key_PageUp
                            : escBuffer == "\033[6~"                          ? Qt::Key_PageDown
                                                                              : 0;
