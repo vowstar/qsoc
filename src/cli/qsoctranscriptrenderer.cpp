@@ -362,7 +362,15 @@ void QSocTranscriptRenderer::startTool(const QSocAgentRuntimeEvent &event)
         nlohmann::json::parse(event.text.toStdString(), nullptr, false));
     const auto detail = event.secondary == "bash_manage" ? jsonString(arguments, "action")
                                                          : toolDetail(arguments);
-    compositor.beginToolUse(event.secondary, detail, event.callId);
+    if (event.secondary == "wait_agent" && arguments.is_object()) {
+        arguments.erase("timeout_ms");
+        compositor.beginToolUse(
+            event.secondary,
+            arguments.empty() ? QString() : QString::fromStdString(arguments.dump()),
+            event.callId);
+    } else {
+        compositor.beginToolUse(event.secondary, detail, event.callId);
+    }
     pendingArgs.insert(event.callId, std::move(arguments));
 }
 
@@ -375,18 +383,18 @@ QString QSocTranscriptRenderer::pendingToolDetail(const QString &callId) const
 
 void QSocTranscriptRenderer::finishTool(const QSocAgentRuntimeEvent &event)
 {
-    const auto    args   = pendingArgs.take(event.callId);
-    const QString name   = event.secondary;
-    const auto    status = toolStatus(event);
-    if (status == QTuiToolBlock::Status::Success)
-        updateTodos(name, event.text);
+    const auto    args    = pendingArgs.take(event.callId);
+    const QString name    = event.secondary;
+    const auto    status  = toolStatus(event);
+    const QString summary = status == QTuiToolBlock::Status::Success ? updateTodos(name, event.text)
+                                                                     : QString();
     if (status == QTuiToolBlock::Status::Success && (name == "edit_file" || name == "write_file"))
         appendDiff(
             jsonString(args, "file_path"),
             jsonString(args, "old_string"),
             jsonString(args, name == "edit_file" ? "new_string" : "content"));
     compositor.replaceToolUseBody(event.text, event.callId);
-    compositor.finishToolUse(status, {}, event.callId);
+    compositor.finishToolUse(status, summary, event.callId);
     if (status == QTuiToolBlock::Status::Success && name == "write_file"
         && jsonString(args, "file_path").endsWith(QStringLiteral(".svg"), Qt::CaseInsensitive)) {
         compositor
@@ -408,18 +416,40 @@ void QSocTranscriptRenderer::resetExecution()
         compositor.resetExecution();
 }
 
-void QSocTranscriptRenderer::updateTodos(const QString &name, const QString &result)
+QString QSocTranscriptRenderer::updateTodos(const QString &name, const QString &result)
 {
     auto &todos = compositor.todoList();
     if (name == "todo_list") {
         const auto items = parseTodoListResult(result);
         todos.setItems(items);
         todoPaneKnown = true;
+        if (items.size() > 6 && result.startsWith("Todo List:\n")) {
+            const auto lines        = result.trimmed().split('\n');
+            int        done         = 0;
+            int        active       = 0;
+            int        dependencies = 0;
+            for (const auto &line : lines) {
+                done += line.startsWith("[x] ");
+                active += line.endsWith(" [in_progress]");
+                dependencies += line.startsWith("  Depends on: ");
+            }
+            if (lines.size() != items.size() + dependencies + 1)
+                return {};
+            QString summary = QStringLiteral("TODO · %1/%2 done · %3 open")
+                                  .arg(done)
+                                  .arg(items.size())
+                                  .arg(items.size() - done);
+            if (active)
+                summary += QStringLiteral(" · %1 in progress").arg(active);
+            if (dependencies)
+                summary += QStringLiteral(" · %1 with dependencies").arg(dependencies);
+            return summary;
+        }
         auto snapshot = std::make_unique<QTuiTodoBlock>(items);
         snapshot->setFolded(true);
         compositor.contentView().appendBlock(std::move(snapshot));
     } else if (!todoPaneKnown) {
-        return;
+        return {};
     } else if (name == "todo_add") {
         const auto item = parseTodoAddResult(result);
         if (item.id >= 0)
@@ -427,12 +457,13 @@ void QSocTranscriptRenderer::updateTodos(const QString &name, const QString &res
     } else if (name == "todo_update" || name == "todo_delete") {
         const auto [id, status] = parseTodoUpdateResult(result);
         if (id < 0)
-            return;
+            return {};
         if (name == "todo_delete")
             todos.removeItem(id);
         else
             todos.updateStatus(id, status);
     }
+    return {};
 }
 
 void QSocTranscriptRenderer::appendDiff(

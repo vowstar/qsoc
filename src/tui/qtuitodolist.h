@@ -29,7 +29,8 @@ public:
     int  lineCount() const override;
     void render(QTuiScreen &screen, int startY, int width) override;
 
-    void            setPlanRows(const QList<QSocTask::Row> &rows);
+    void            setPlanRows(const QList<QSocTask::Row> &rows, bool compact = false);
+    bool            hasOpenPlan() const { return plan_.error || !plan_.detail.isEmpty(); }
     void            setItems(const QList<TodoItem> &items);
     QList<TodoItem> getItems() const { return items; }
     void            addItem(const TodoItem &item);
@@ -57,6 +58,8 @@ private:
     struct PlanSummary
     {
         QString heading;
+        QString progress;
+        bool    singleLine = false;
         QString compact;
         QString detail;
         QString blocker;

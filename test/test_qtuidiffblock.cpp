@@ -4,14 +4,39 @@
 #include "qsoc_test.h"
 #include "tui/qtuidiffblock.h"
 #include "tui/qtuiscreen.h"
+#include "tui/qtuiscrollview.h"
 
 #include <QtTest>
+
+namespace {
+std::unique_ptr<QTuiDiffBlock> patch(const QString &path, int changes)
+{
+    auto diff = std::make_unique<QTuiDiffBlock>("--- a/" + path, "+++ b/" + path);
+    diff->addRow(QTuiDiffBlock::Kind::Hunk, QStringLiteral("@@ -1,2 +1,%1 @@").arg(changes));
+    diff->addRow(QTuiDiffBlock::Kind::Context, QStringLiteral(" unchanged"));
+    diff->addRow(QTuiDiffBlock::Kind::Del, QStringLiteral("-old"));
+    for (int i = 1; i < changes; ++i)
+        diff->addRow(QTuiDiffBlock::Kind::Add, QStringLiteral("+line%1").arg(i));
+    return diff;
+}
+
+QString screenLine(const QTuiScreen &screen, int row)
+{
+    QString text;
+    for (int col = 0; col < screen.width(); ++col)
+        text += screen.at(col, row).character;
+    return text.trimmed();
+}
+} // namespace
 
 class Test : public QObject
 {
     Q_OBJECT
 
 private slots:
+    void foldsByChangedLineCount();
+    void adjacentFilesKeepHistoryAndSelection();
+    void expandedDiffKeepsReadingPosition();
     void emptyDiffStillCarriesHeaders();
     void rowsAccumulateAndLayout();
     void plainTextRoundsTripsAsUnifiedDiff();
@@ -22,6 +47,91 @@ private slots:
     void gutterSignsAndNumbersAreDecorative();
     void longRowWrapsAndCopiesAsOneLine();
 };
+
+void Test::foldsByChangedLineCount()
+{
+    for (const int changes : {6, 7, 20, 21, 500}) {
+        auto          diff     = patch(QStringLiteral("long/directory/name/x.c"), changes);
+        const QString original = diff->toPlainText();
+        QVERIFY(
+            original.startsWith("--- a/long/directory/name/x.c\n+++ b/long/directory/name/x.c\n"));
+        diff->layout(18);
+        QCOMPARE(diff->isFolded(), changes > 6);
+        QCOMPARE(diff->rowCount(), changes <= 6 ? changes + 4 : changes <= 20 ? 4 : 1);
+        if (changes > 6) {
+            QTuiScreen screen(18, 4);
+            for (int i = 0; i < diff->rowCount(); ++i)
+                diff->paintRow(screen, i, i, 0, 18, false, false);
+            QVERIFY(screenLine(screen, 0).contains(QStringLiteral("+%1 −1 x.c").arg(changes - 1)));
+            if (changes <= 20) {
+                QCOMPARE(screenLine(screen, 1), QStringLiteral("-old"));
+                QCOMPARE(screenLine(screen, 3), QStringLiteral("+line2"));
+            }
+        }
+        diff->setFolded(false);
+        diff->layout(80);
+        QCOMPARE(diff->rowCount(), changes + 4);
+        QCOMPARE(diff->toPlainText(), original);
+        QVERIFY(diff->toMarkdown().contains(original));
+    }
+}
+
+void Test::adjacentFilesKeepHistoryAndSelection()
+{
+    QTuiScrollView view;
+    view.appendBlock(patch("first.c", 3));
+    const QString first = view.lastBlock()->toPlainText();
+    view.appendBlock(patch("second.c", 5));
+    const QString patches = first + view.lastBlock()->toPlainText();
+    view.appendLine("Conclusion");
+    view.appendBlock(patch("last.c", 21));
+    QTuiScreen screen(60, 24);
+    view.render(screen, 0, 24, 60);
+    QCOMPARE(view.totalLines(), 4);
+    QVERIFY(screenLine(screen, 21).contains("2 files changed +6 −2"));
+    QVERIFY(screenLine(screen, 22).contains("Conclusion"));
+    QVERIFY(screenLine(screen, 23).contains("last.c"));
+    view.setFocusedBlockIdx(0);
+    QCOMPARE(view.copyFocusedAsPlainText(), patches);
+    QCOMPARE(view.copyFocusedAsMarkdown().count("```diff"), 2);
+    view.toggleFocusedFold();
+    QTuiScreen opened(60, 24);
+    view.render(opened, 0, 24, 60);
+    QVERIFY(screenLine(opened, 6).contains("--- a/first.c"));
+    QVERIFY(screenLine(opened, 13).contains("--- a/second.c"));
+    QCOMPARE(view.blockSelectedLogicalText(0, 5, 0, 5, 50), QStringLiteral("old"));
+    view.toggleFocusedFold();
+    QTuiScreen narrow(16, 5);
+    view.render(narrow, 0, 5, 16);
+    QVERIFY(screenLine(narrow, 2).contains("2 files +6 −2"));
+    QCOMPARE(view.copyFocusedAsPlainText(), patches);
+    QCOMPARE(view.toPlainText().count("--- a/first.c"), 1);
+    view.foldAllImagePreviews();
+    QVERIFY(view.toAnsi(60).contains("line20"));
+}
+
+void Test::expandedDiffKeepsReadingPosition()
+{
+    QTuiScrollView view;
+    view.appendBlock(patch("large.c", 30));
+    QTuiScreen screen(36, 6);
+    view.render(screen, 0, 6, 36);
+    view.setFocusedBlockIdx(0);
+    view.toggleFocusedFold();
+    view.render(screen, 0, 6, 36);
+    QVERIFY(screenLine(screen, 0).contains("--- a/large.c"));
+    view.scrollDown(8);
+    view.render(screen, 0, 6, 36);
+    const auto reading = screenLine(screen, 0);
+    view.appendLine("Finished");
+    view.render(screen, 0, 6, 36);
+    QCOMPARE(screenLine(screen, 0), reading);
+    view.toggleFocusedFold();
+    QTuiScreen folded(36, 6);
+    view.render(folded, 0, 6, 36);
+    QVERIFY(screenLine(folded, 4).contains("+29 −1"));
+    QCOMPARE(screenLine(folded, 5).left(35).trimmed(), QStringLiteral("Finished"));
+}
 
 void Test::emptyDiffStillCarriesHeaders()
 {

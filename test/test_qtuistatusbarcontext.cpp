@@ -122,6 +122,81 @@ private slots:
         QCOMPARE(phase.trimmed(), QString("Reasoning"));
     }
 
+    void idleStatusTracksOpenWorkWithoutMaskingFailures()
+    {
+        QTuiStatusBar bar;
+        const auto    line = [&] {
+            QTuiScreen screen(80, 1);
+            bar.render(screen, 0, 80);
+            QString text;
+            for (int x = 0; x < 80; ++x)
+                text += screen.at(x, 0).text();
+            return text.trimmed();
+        };
+        bar.setStatus("Turn finished");
+        bar.setTaskCount(1);
+        QVERIFY(line().startsWith("Main idle · background"));
+        bar.setPlanOpen(true);
+        QVERIFY(line().contains("plan open"));
+        bar.setTaskCount(0);
+        QCOMPARE(line(), QString("Main idle · plan open"));
+        bar.setStatus("Ready");
+        QCOMPARE(line(), QString("Main idle · plan open"));
+        bar.setTaskCount(2);
+        for (const QString &status : QStringList{
+                 "Turn failed",
+                 "Turn stopped",
+                 "Turn ended · not saved",
+                 "Waiting for input",
+                 "Retrying (2/3)"}) {
+            bar.setStatus(status);
+            QVERIFY(line().startsWith(status));
+        }
+        bar.setTaskCount(0);
+        bar.setStatus("Turn finished");
+        bar.setPlanOpen(false);
+        QCOMPARE(line(), QString("Turn finished"));
+    }
+
+    void detailsPreserveStatisticsThroughMaintenance()
+    {
+        QTuiStatusBar bar;
+        bar.startTimers();
+        bar.toolCalled("bash", "make check");
+        bar.updateTokens(123, 45);
+        bar.setModel("example-model");
+        bar.setContextUsage(55, 100, 0.6);
+        QTuiScreen screen(100, 3);
+        const auto row = [&](int y) {
+            screen.clear();
+            bar.render(screen, 0, 100);
+            QString text;
+            for (int x = 0; x < 100; ++x)
+                text += screen.at(x, y).text();
+            return text.trimmed();
+        };
+        QCOMPARE(bar.lineCount(), 1);
+        QVERIFY(row(0).contains("make check"));
+        QVERIFY(row(0).contains("5% to compact"));
+        QVERIFY(!row(0).contains("↑123"));
+        bar.stopTimers();
+        bar.startTimers(false);
+        bar.setStatus("Saving memory");
+        bar.setDetailsVisible(true);
+        bar.setUserLine("custom");
+        QCOMPARE(bar.lineCount(), 3);
+        QCOMPARE(row(0), QString("custom"));
+        QVERIFY(row(1).contains("↑123 ↓45"));
+        QVERIFY(row(1).contains("1 tool"));
+        QVERIFY(row(1).contains("example-model"));
+        QVERIFY(row(2).contains("Saving memory"));
+        bar.stopTimers();
+        bar.startTimers();
+        QVERIFY(!row(1).contains("↑123"));
+        bar.setDetailsVisible(false);
+        QCOMPARE(bar.lineCount(), 2);
+    }
+
     void runningCommandPreview_data()
     {
         QTest::addColumn<QString>("command");

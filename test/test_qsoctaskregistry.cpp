@@ -115,6 +115,56 @@ private slots:
         QVERIFY(!text.contains("Plan 0/1"));
     }
 
+    void singleBackgroundTaskAndPlanFitTwoRows()
+    {
+        QSocTaskRegistry registry;
+        FakeTaskSource   source;
+        source.tag  = "agent";
+        source.rows = {makeRow("past", QSocTask::Status::Failed), makeRow("worker")};
+        source.rows.last().waitingForPeer = true;
+        registry.registerSource(&source);
+        QTuiTaskOverlay overlay;
+        overlay.setRegistry(&registry);
+        QCOMPARE(overlay.previewHeight(80, 30), 1);
+        QCOMPARE(overlay.previewHeight(80, 2), 0);
+
+        QTuiTodoList plan;
+        auto         pending = makeRow("2", QSocTask::Status::Pending);
+        pending.kind         = QSocTask::Kind::Todo;
+        pending.planId       = "session";
+        pending.label        = "Run checks";
+        auto blocked         = pending;
+        blocked.id           = "3";
+        blocked.dependsOn    = {"2"};
+        plan.setPlanRows({pending, blocked}, true);
+        QVERIFY(plan.hasOpenPlan());
+        QCOMPARE(plan.lineCount(), 1);
+        QTuiScreen screen(80, 2);
+        overlay.renderPreview(screen, 0, 80, 1);
+        plan.render(screen, 1, 80);
+        QString task, todo;
+        for (int x = 0; x < 80; ++x) {
+            task += screen.at(x, 0).text();
+            todo += screen.at(x, 1).text();
+        }
+        QVERIFY(task.contains("1 failed"));
+        QVERIFY(task.contains("waiting"));
+        QVERIFY(task.contains("label-worker"));
+        QVERIFY(task.contains("Ctrl+B"));
+        QVERIFY(todo.contains("0/2"));
+        QVERIFY(todo.contains("Pending #2 | Run checks"));
+        QVERIFY(todo.contains("#3 needs #2"));
+        screen.clear();
+        plan.render(screen, 1, 24);
+        QVERIFY(screen.toAnsi().contains("Pending #2"));
+        pending.status = QSocTask::Status::Completed;
+        plan.setPlanRows({pending}, true);
+        QVERIFY(!plan.hasOpenPlan());
+        source.rows.last().status = QSocTask::Status::Completed;
+        source.notifyChanged();
+        QCOMPARE(overlay.previewHeight(80, 30), 0);
+    }
+
     void planSummaryUsesTheSnapshotInsteadOfTransientTodos()
     {
         QTuiTodoList widget;

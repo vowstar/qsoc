@@ -49,6 +49,21 @@ private slots:
             menu.setItems(items);
             menu.setHighlight(0);
             QCOMPARE(menu.exec(), 6);
+
+            menu.setTitle(QStringLiteral("问题").repeated(45) + "\n问题末尾");
+            menu.setItems({
+                {"执行", QStringLiteral("说明\n").repeated(20) + "风险不可撤销"},
+                {"暂停", "保留原状"},
+            });
+            menu.setHighlight(0);
+            QCOMPARE(menu.exec(), -1); /* Enter pages before accepting. */
+            QCOMPARE(menu.exec(), -1); /* Click changes the preview. */
+            QCOMPARE(menu.exec(), 0);  /* Number, review, confirm. */
+            QCOMPARE(menu.exec(), -1); /* Returning to page one blocks acceptance. */
+            QCOMPARE(menu.exec(), 1);
+            menu.setTitle("Pick");
+            menu.setItems({{"one", {}}, {"two", {}}});
+            QCOMPARE(menu.exec(), 0);
             return;
         }
 
@@ -65,11 +80,22 @@ private slots:
             "\033[<0;14;20M\033[<0;1;18M"              /* last, first */
             "sec\033[<0;1;19M\033[<0;1;18M"            /* filtered blank, match */
             "\033[B\r"                                 /* keyboard */
-            "\033[<64;1;3M\033[<0;1;3M");              /* wheel up wraps, first after scroll */
+            "\033[<64;1;3M\033[<0;1;3M"                /* wheel up wraps, first after scroll */
+            "\rq"
+            "\033[<0;1;21Mq" /* second option below 18 detail rows */
+            "1\033[6~\r"
+            "\033[<65;1;2M\033[6~\033[5~\rq"
+            "2\r"
+            "1");
         child.closeWriteChannel();
         QVERIFY(child.waitForFinished(5000));
         QCOMPARE(child.exitStatus(), QProcess::NormalExit);
-        QVERIFY2(child.exitCode() == 0, child.readAllStandardOutput().constData());
+        const QByteArray output = child.readAllStandardOutput();
+        QVERIFY2(child.exitCode() == 0, output.constData());
+        QVERIFY(output.contains("问题末尾"));
+        QVERIFY(output.contains("风险不可撤销"));
+        QVERIFY(output.contains("保留原状"));
+        QVERIFY(output.contains("PgDn"));
 #endif
     }
 

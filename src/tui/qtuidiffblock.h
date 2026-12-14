@@ -51,6 +51,12 @@ public:
      * lines in the order they should display. */
     void addRow(Kind kind, const QString &text);
 
+    const QString &path() const { return path_; }
+    int            additions() const { return additions_; }
+    int            deletions() const { return deletions_; }
+    bool           groupOpen() const { return groupOpen_; }
+    void           setGroupOpen(bool open) { groupOpen_ = open; }
+
     void layout(int width) override;
     int  rowCount() const override;
     void paintRow(
@@ -70,8 +76,10 @@ public:
         int rowStartInBlock, int colStart, int rowEndInBlock, int colEnd) const override;
 
 private:
-    QString    headerA;
-    QString    headerB;
+    QString    path_;
+    int        additions_ = 0;
+    int        deletions_ = 0;
+    bool       groupOpen_ = false;
     QList<Row> sourceRows;
     /* Cached visual rows (gutter + soft-wrapped content). A content
      * row's logicalLineIndex points into logicalLines_ (the sign-

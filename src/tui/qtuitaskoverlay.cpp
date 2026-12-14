@@ -831,23 +831,60 @@ QString QTuiTaskOverlay::summary(bool includeTodos) const
 
 int QTuiTaskOverlay::previewHeight(int width, int availableHeight) const
 {
-    if (mode_ != Mode::Hidden || availableHeight < 8)
+    if (mode_ != Mode::Hidden || availableHeight < 3)
         return 0;
-    const bool active = std::any_of(cachedRows_.cbegin(), cachedRows_.cend(), [](const auto &entry) {
-        return entry.row.kind != QSocTask::Kind::Todo && !QSocTask::isTerminal(entry.row.status);
-    });
-    if (!active)
+    int active = 0, count = 0;
+    for (const auto &entry : cachedRows_) {
+        if (entry.row.kind == QSocTask::Kind::Todo)
+            continue;
+        ++count;
+        if (!QSocTask::isTerminal(entry.row.status))
+            ++active;
+    }
+    if (active <= 1)
+        return active;
+    if (availableHeight < 8)
         return 0;
     const int cols = qMax(1, width / 36);
-    const int count = std::count_if(cachedRows_.cbegin(), cachedRows_.cend(), [](const auto &entry) {
-        return entry.row.kind != QSocTask::Kind::Todo;
-    });
     const int rows = (count + cols - 1) / cols;
     return qMin(qMax(4, availableHeight / 3), qMin(10, 2 + 2 * rows));
 }
 
 void QTuiTaskOverlay::renderPreview(QTuiScreen &screen, int startY, int width, int height)
 {
+    if (height == 1) {
+        const QSocTaskRegistry::TaggedRow *active = nullptr;
+        int                                failed = 0;
+        for (const auto &entry : cachedRows_) {
+            if (entry.row.kind == QSocTask::Kind::Todo)
+                continue;
+            if (!QSocTask::isTerminal(entry.row.status))
+                active = &entry;
+            if (entry.row.status == QSocTask::Status::Failed)
+                ++failed;
+        }
+        if (!active)
+            return;
+        const auto &row  = active->row;
+        QString     line = QStringLiteral("[%1] %2").arg(marker(row), statusLabel(row));
+        if (row.startedAtMs > 0)
+            line += " "
+                    + QTuiText::formatDuration(
+                        qMax(qint64(0), QDateTime::currentMSecsSinceEpoch() - row.startedAtMs)
+                        / 1000);
+        line += QStringLiteral(" | %1/%2 %3").arg(active->sourceTag, row.id, row.label);
+        if (estimatesVisible_ && !active->estimate.summary.isEmpty())
+            line += QStringLiteral(" | est: ") + active->estimate.summary;
+        if (failed)
+            line.prepend(QStringLiteral("%1 failed | ").arg(failed));
+        const QString hint  = width >= 38 ? QStringLiteral(" | Ctrl+B") : QString();
+        const auto    color = failed                                  ? QTuiFgColor::Red
+                              : row.status == QSocTask::Status::Stuck ? QTuiFgColor::Yellow
+                                                                      : QTuiFgColor::Default;
+        screen.putString(
+            0, startY, fitToWidth(line, width - hint.size()) + hint, false, false, false, color);
+        return;
+    }
     if (height < 4)
         return;
     screen.putString(

@@ -162,17 +162,24 @@ private:
 
     struct ToolGroup
     {
-        int     count = 1;
-        int     shell = 0;
-        int     reads = 0;
-        bool    open  = false;
+        int     count   = 1;
+        int     shell   = 0;
+        int     reads   = 0;
+        int     updates = 0;
+        int     images  = 0;
+        QString poll;
+        bool    open = false;
         QString issue;
-        bool    failed = false;
-        QString label() const;
+        bool    failed   = false;
+        int     files    = 0;
+        int     diffAdds = 0;
+        int     diffDels = 0;
+        QString label(int width) const;
     };
-    ToolGroup toolGroupAt(int index) const;
+    ToolGroup groupAt(int index) const;
+    ToolGroup diffGroupAt(int index) const;
     QString   copyFocused(bool markdown) const;
-    int       layoutBlocks(int width);
+    int       layoutBlocks(int width, int height);
     struct DisplayBlock
     {
         int       rows = 0;

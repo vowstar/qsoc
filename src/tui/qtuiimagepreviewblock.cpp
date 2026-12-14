@@ -289,7 +289,17 @@ void QTuiImagePreviewBlock::releaseImageBytes()
 
 void QTuiImagePreviewBlock::layout(int width)
 {
-    const int maxRows = QTuiGraphics::maxImageRows();
+    layoutInViewport(width, 0);
+}
+
+void QTuiImagePreviewBlock::layoutInViewport(int width, int height)
+{
+    const int fullRows = QTuiGraphics::maxImageRows();
+    int       maxRows  = fullRows;
+    if (height > 0 && !folded && !userExpanded_ && !fullPreview) {
+        /* Include the metadata line in the preview's share of the viewport. */
+        maxRows = qMin(maxRows, qMax(1, height / 3 - 1));
+    }
     if (!layoutDirty && layoutWidth == width && layoutMaxRows == maxRows
         && layoutGraphicsRevision == QTuiGraphics::revision()) {
         return;
@@ -303,9 +313,10 @@ void QTuiImagePreviewBlock::layout(int width)
     placeholders_ = QTuiGraphics::usesPlaceholders();
     layoutWidth   = width;
     rendered.clear();
-    cellRows   = 0;
-    cellCols   = 0;
-    cellRaster = QImage();
+    cellRows       = 0;
+    cellCols       = 0;
+    compactPreview = false;
+    cellRaster     = QImage();
 
     /* Metadata row: [image: <name>  png 800x600 32 KB]. Always emitted
      * so the user can identify the file even when no graphics protocol
@@ -346,6 +357,8 @@ void QTuiImagePreviewBlock::layout(int width)
     const auto rect = computeImageCellRect(widthPx, heightPx, width, maxRows);
     cellCols        = rect.first;
     cellRows        = rect.second;
+    compactPreview  = maxRows < fullRows
+                      && rect != computeImageCellRect(widthPx, heightPx, width, fullRows);
     for (int i = 0; i < cellRows; ++i) {
         rendered.append(QList<QTuiStyledRun>{});
     }

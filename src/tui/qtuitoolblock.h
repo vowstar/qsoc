@@ -53,14 +53,22 @@ public:
      * failure, uncertain completion, and skipped execution. */
     void finish(Status status, const QString &summary);
 
-    enum class Activity { Other, Shell, Read, Search };
+    enum class Activity { Other, Shell, Read, Search, Update, Poll };
+    QString pollLabel() const { return pollLabel_; }
+    bool    samePoll(const QTuiToolBlock &other) const
+    {
+        return detail == other.detail && poll_ == other.poll_;
+    }
     Activity activity() const { return activity_; }
     Status   resultStatus() const { return status; }
     /* A one-line group must not hide a second diagnostic. */
-    QString issueSummary() const { return issues_.size() == 1 ? issues_.first() : QString(); }
-    void    setDetailsVisible(bool visible);
-    bool    groupOpen() const { return groupOpen_; }
-    void    setGroupOpen(bool open) { groupOpen_ = open; }
+    QString issueSummary() const
+    {
+        return toolName == "bash" && issues_.size() == 1 ? issues_.first() : QString();
+    }
+    void setDetailsVisible(bool visible);
+    bool groupOpen() const { return groupOpen_; }
+    void setGroupOpen(bool open) { groupOpen_ = open; }
 
     void layout(int width) override;
     int  rowCount() const override;
@@ -81,6 +89,9 @@ private:
     Activity    activity_  = Activity::Other;
     bool        groupOpen_ = false;
     QStringList issues_;
+    QByteArray  poll_;
+    QString     pollLabel_;
+    void        classifyPoll();
     QStringList shellIssues() const;
     Activity    classifyActivity() const;
     bool        canPreview() const;

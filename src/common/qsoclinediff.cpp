@@ -19,11 +19,16 @@ QStringList QSocLineDiff::splitLines(const QString &text)
 QList<QSocLineDiff::DiffLine> QSocLineDiff::computeLineDiff(
     const QString &oldText, const QString &newText, int contextLines)
 {
-    QList<DiffLine>   result;
-    const QStringList oldLines = splitLines(oldText);
-    const QStringList newLines = splitLines(newText);
-    const int         oldCount = static_cast<int>(oldLines.size());
-    const int         newCount = static_cast<int>(newLines.size());
+    QList<DiffLine> result;
+    QStringList     oldLines = splitLines(oldText);
+    QStringList     newLines = splitLines(newText);
+    /* A final newline terminates the last line of a whole-file addition or deletion. */
+    if (oldText.isEmpty() && newText.endsWith(QLatin1Char('\n')))
+        newLines.removeLast();
+    if (newText.isEmpty() && oldText.endsWith(QLatin1Char('\n')))
+        oldLines.removeLast();
+    const int oldCount = static_cast<int>(oldLines.size());
+    const int newCount = static_cast<int>(newLines.size());
 
     /* Edge cases short-circuit so the LCS table doesn't allocate when
      * we know the answer up front. */

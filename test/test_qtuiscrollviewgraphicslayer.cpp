@@ -6,6 +6,7 @@
 #include "tui/qtuiblock.h"
 #include "tui/qtuiimagepreviewblock.h"
 #include "tui/qtuiscrollview.h"
+#include "tui/qtuitoolblock.h"
 
 #include <QBuffer>
 #include <QColor>
@@ -20,9 +21,9 @@ namespace {
 /* Real PNG buffer generated at runtime; the project bans static
  * image fixtures so every test that needs decodable bytes goes
  * through QImage at construction time. */
-QByteArray makeRealPngBytes()
+QByteArray makeRealPngBytes(int width = 16, int height = 16)
 {
-    QImage image(16, 16, QImage::Format_RGB32);
+    QImage image(width, height, QImage::Format_RGB32);
     image.fill(QColor(255, 64, 32));
     QByteArray bytes;
     QBuffer    buffer(&bytes);
@@ -180,6 +181,8 @@ private slots:
 
     /* Fold semantics */
     void newImageFoldsOlderPreviewsAndClearsTheirPlacements();
+    void consecutiveImagePreviewsFitAndExpand();
+    void interleavedImagesAndTools();
     void manuallyOpenedImagesRemainExpanded();
     void newImagePreservesScrolledReadingPosition();
     void oldestImagesReleaseBytesPastTheCap();
@@ -389,6 +392,89 @@ void Test::newImageFoldsOlderPreviewsAndClearsTheirPlacements()
     QCOMPARE(view.figures().size(), 2);
 }
 
+void Test::interleavedImagesAndTools()
+{
+    qputenv("TERM_PROGRAM", "ghostty");
+    QTuiScrollView view;
+    QTuiScreen     screen(100, 30);
+    for (int i = 0; i < 20; ++i) {
+        auto read = std::make_unique<QTuiToolBlock>("read_file", QString::number(i));
+        read->appendBody("Image attached");
+        read->finish(QTuiToolBlock::Status::Success, {});
+        view.appendBlock(std::move(read));
+        appendImage(view);
+    }
+    renderFrame(view, screen, 30);
+    view.setFocusedBlockIdx(0);
+    const auto plain = view.copyFocusedAsPlainText();
+    QCOMPARE(plain.count("Image attached"), 20);
+    QCOMPARE(plain.count("[image:"), 19);
+    QCOMPARE(view.blockAtScreenRow(29), 39);
+    view.toggleFocusedFold();
+    renderFrame(view, screen, 30);
+    QVERIFY(view.copyFocusedAsPlainText().count("Image attached") == 1);
+    view.toggleFocusedFold();
+    view.scrollToBottom();
+    renderFrame(view, screen, 30);
+    QCOMPARE(view.copyFocusedAsPlainText(), plain);
+    view.revealBlock(15);
+    renderFrame(view, screen, 4);
+    QCOMPARE(view.blockAtScreenRow(0), 15);
+}
+
+void Test::consecutiveImagePreviewsFitAndExpand()
+{
+    qputenv("TERM_PROGRAM", "ghostty");
+    QTuiScrollView                 view;
+    QTuiScreen                     screen(80, 30);
+    const QByteArray               png = makeRealPngBytes(480, 640);
+    QList<QTuiImagePreviewBlock *> images;
+    for (int index = 0; index < 20; ++index) {
+        auto image = std::make_unique<QTuiImagePreviewBlock>(
+            QString("preview-%1.png").arg(index), "image/png", 480, 640, png);
+        images.append(image.get());
+        view.appendBlock(std::move(image));
+        renderFrame(view, screen, 30);
+    }
+    QCOMPARE(view.figures().size(), 20);
+    QCOMPARE(view.blockAtScreenRow(18), -1);
+    QCOMPARE(view.blockAtScreenRow(19), 0);
+    QCOMPARE(view.blockAtScreenRow(20), 19);
+    view.setFocusedBlockIdx(0);
+    view.toggleFocusedFold();
+    renderFrame(view, screen, 30);
+    QCOMPARE(view.blockAtScreenRow(19), 18);
+    view.toggleFocusedFold();
+    renderFrame(view, screen, 30);
+    QCOMPARE(view.blockAtScreenRow(19), 0);
+    for (int index = 0; index < 19; ++index) {
+        QVERIFY(images[index]->isFolded());
+        QCOMPARE(images[index]->rowCount(), 1);
+        QCOMPARE(images[index]->imageByteSize(), png.size());
+    }
+    auto *latest = images.last();
+    QVERIFY(latest->isCompactPreview());
+    QCOMPARE(latest->rowCount(), 10);
+    renderFrame(view, screen, 15);
+    QCOMPARE(latest->rowCount(), 5);
+    view.setFocusedBlockIdx(19);
+    view.toggleFocusedFold();
+    renderFrame(view, screen, 15);
+    QVERIFY(latest->userExpanded());
+    QVERIFY(!latest->isCompactPreview());
+    const int fullRows = latest->rowCount();
+    QVERIFY(fullRows > 10);
+    view.toggleFocusedFold();
+    renderFrame(view, screen, 15);
+    QVERIFY(latest->isFolded());
+
+    auto *figure = appendImage(view);
+    figure->setFullPreview(true);
+    renderFrame(view, screen, 6);
+    QVERIFY(!figure->isCompactPreview());
+    QVERIFY(figure->rowCount() > 2);
+}
+
 void Test::manuallyOpenedImagesRemainExpanded()
 {
     qputenv("TERM_PROGRAM", "ghostty");
@@ -425,6 +511,7 @@ void Test::newImagePreservesScrolledReadingPosition()
     QTuiScrollView view;
     QTuiScreen     screen(60, 10);
     auto          *first = appendImage(view);
+    first->setFullPreview(true);
     view.appendLine("Result");
     renderFrame(view, screen, 4);
     view.scrollUp(2);
@@ -545,8 +632,9 @@ void Test::clippedImageClearsAndReturns()
     qputenv("TERM_PROGRAM", "ghostty");
     QTuiScrollView view;
     auto          *image = appendImage(view);
-    QTuiScreen     screen(40, 20);
-    const QString  full = renderFrame(view, screen, 18);
+    image->setUserExpanded(true);
+    QTuiScreen    screen(40, 20);
+    const QString full = renderFrame(view, screen, 18);
     QVERIFY(full.contains(QStringLiteral("a=t")));
     QVERIFY(full.contains(QStringLiteral("a=p")));
     QVERIFY(!full.contains(QStringLiteral("x=0,y=")));
@@ -640,7 +728,8 @@ void Test::inlineMoveRepaintsOldRows()
     qputenv("TERM_PROGRAM", "iTerm.app");
     QTuiScrollView view;
     auto          *image = appendImage(view);
-    QTuiScreen     screen(40, 20);
+    image->setUserExpanded(true);
+    QTuiScreen screen(40, 20);
     renderFrame(view, screen, 18);
     const QRect oldRect = image->graphicsEraseRect();
     QVERIFY(!oldRect.isEmpty());

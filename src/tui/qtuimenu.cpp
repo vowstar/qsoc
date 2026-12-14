@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "tui/qtuimenu.h"
+#include "tui/qtuitextlayout.h"
 
 #include <cstdio>
 
@@ -22,12 +23,36 @@ static constexpr int FG_NORMAL    = 223; /* warm cream      — item text */
 static constexpr int FG_HINT      = 246; /* neutral gray    — hint + footer */
 static constexpr int FG_HIGHLIGHT = 214; /* amber           — selected item */
 
+static QStringList wrapMenuText(const QString &text, int width)
+{
+    QStringList rows;
+    for (const QString &line : text.split('\n')) {
+        QTuiStyledRun run;
+        run.text = line;
+        for (const auto &row : qtuiWrapStyledRuns({run}, 0, width)) {
+            rows.append(qtuiLogicalText(row.runs));
+        }
+    }
+    return rows;
+}
+
+static QString menuText(QString text)
+{
+    text.replace("\r\n", "\n");
+    for (QChar &ch : text) {
+        if (ch != '\n' && ch.category() == QChar::Other_Control) {
+            ch = QLatin1Char(' ');
+        }
+    }
+    return text;
+}
+
 static QString fitMenuLine(const QString &line, int menuW, int width)
 {
     if (width < 3 && QTuiText::visualWidth(line) > width) {
         return QString(qMax(0, width), QLatin1Char('.'));
     }
-    QString result = QTuiText::truncate(line, width);
+    QString result = QTuiText::truncate(QString(line).replace('\n', ' '), width);
     result += QString(qMax(0, menuW - QTuiText::visualWidth(result)), QLatin1Char(' '));
     return result;
 }
@@ -86,11 +111,15 @@ void QTuiMenu::render(QTuiScreen &screen, int startY, int width)
 
 void QTuiMenu::setTitle(const QString &title)
 {
-    this->title = title;
+    this->title = menuText(title);
 }
 void QTuiMenu::setItems(const QList<MenuItem> &items)
 {
     this->items = items;
+    for (auto &item : this->items) {
+        item.label = menuText(item.label);
+        item.hint  = menuText(item.hint);
+    }
 }
 void QTuiMenu::setHighlight(int index)
 {
@@ -143,18 +172,55 @@ int QTuiMenu::exec()
 #endif
     }
 
-    /* Clamp item rows so the menu fits on screen. Remaining items scroll
-     * into view as the highlight moves past the viewport edge. Reserve 5
-     * rows for the input line, status bar, and title/footer of the menu. */
-    const int itemsTotal      = static_cast<int>(items.size());
-    const int maxVisibleItems = qMax(1, termH - 5);
-    const int visibleCount    = qMin(itemsTotal, maxVisibleItems);
-    const int menuH           = visibleCount + 2;
-    const int menuW           = qMin(computeBoxWidth(), termW);
-    int       startY          = termH - 3 - menuH;
-    if (startY < 1) {
-        startY = 1;
+    const int itemsTotal = static_cast<int>(items.size());
+    highlighted          = qBound(0, highlighted, itemsTotal - 1);
+    const auto needsWrap = [termW](const QString &text, int prefix) {
+        return text.contains('\n') || QTuiText::visualWidth(text) + prefix > termW;
+    };
+    bool review = !searchable && needsWrap(title, 2);
+    if (!searchable) {
+        for (const auto &item : items) {
+            if (needsWrap(item.label + "  " + item.hint, 5)) {
+                review = true;
+                break;
+            }
+        }
     }
+    if (review && (termH < 3 || termW < 6)) {
+        return -1;
+    }
+
+    QStringList        question;
+    QList<QStringList> descriptions;
+    int                maxDetails = 1;
+    if (review) {
+        if (!title.isEmpty()) {
+            question = wrapMenuText(title, termW);
+        }
+        for (const auto &item : items) {
+            QStringList lines = wrapMenuText(item.label, termW);
+            if (!item.hint.isEmpty()) {
+                lines += wrapMenuText(item.hint, termW);
+            }
+            maxDetails = qMax(maxDetails, int(question.size() + lines.size()));
+            descriptions.append(lines);
+        }
+    }
+
+    /* Keep the item rows fixed while the selected description changes. */
+    const int bodyRows         = qMax(2, termH - 4);
+    const int headerRows       = qMin(maxDetails, bodyRows - qMin(itemsTotal, bodyRows / 2));
+    const int visibleCount     = qMin(itemsTotal, bodyRows - headerRows);
+    const int menuH            = visibleCount + headerRows + 1;
+    const int menuW            = review ? termW : qMin(computeBoxWidth(), termW);
+    const int startY           = qMin(qMax(0, termH - menuH), qMax(1, termH - 3 - menuH));
+    int       detailOffset     = 0;
+    int       detailIndex      = highlighted;
+    auto      lastDetailOffset = [&]() {
+        return review
+                   ? qMax(0, int(question.size() + descriptions[highlighted].size()) - headerRows)
+                   : 0;
+    };
 
     int        scrollOffset = 0;
     QString    searchQuery;
@@ -202,6 +268,10 @@ int QTuiMenu::exec()
     /* Render overlay using 256-palette background colours directly. */
     auto renderOverlay = [&]() {
         ensureHighlightVisible();
+        if (detailIndex != highlighted) {
+            detailIndex  = highlighted;
+            detailOffset = 0;
+        }
 
         for (int row = 0; row < menuH && (startY + row) < termH; row++) {
             fprintf(stdout, "\033[%d;1H\033[2K", startY + row + 1);
@@ -217,12 +287,12 @@ int QTuiMenu::exec()
             int bgColor = BG_NORMAL;
             int fgColor = FG_NORMAL;
 
-            if (row == 0) {
+            if (row < headerRows) {
                 fgColor = FG_TITLE;
             } else if (row == menuH - 1) {
                 fgColor = FG_HINT;
             } else {
-                const int visIdx = scrollOffset + row - 1;
+                const int visIdx = scrollOffset + row - headerRows;
                 if (visIdx == highlighted && visIdx < filteredCount) {
                     bgColor = BG_HIGHLIGHT;
                     fgColor = FG_HIGHLIGHT;
@@ -233,7 +303,13 @@ int QTuiMenu::exec()
 
             /* Build the line content. */
             QString line;
-            if (row == 0) {
+            if (review && row < headerRows) {
+                const auto &description = descriptions[highlighted];
+                const int padding = qMax(0, headerRows - int(question.size() + description.size()));
+                const int idx     = detailOffset + row - padding;
+                line = idx < question.size() ? question.value(idx)
+                                             : description.value(idx - question.size());
+            } else if (row == 0) {
                 line = QStringLiteral("  ") + title;
                 if (searching) {
                     line += QString(" [%1/%2 of %3]")
@@ -244,7 +320,14 @@ int QTuiMenu::exec()
                     line += QString(" [%1/%2]").arg(highlighted + 1).arg(itemsTotal);
                 }
             } else if (row == menuH - 1) {
-                if (searchable) {
+                if (review) {
+                    const bool more = detailOffset < lastDetailOffset();
+                    line            = more ? QStringLiteral("PgDn: read more")
+                                           : QStringLiteral("Enter: confirm");
+                    line += QString("  [%1/%2]  PgUp/PgDn  Up/Down  Esc")
+                                .arg(highlighted + 1)
+                                .arg(itemsTotal);
+                } else if (searchable) {
                     line = QStringLiteral("  Search: ") + searchQuery + QStringLiteral("_");
                 } else if (scrollable) {
                     line = QStringLiteral("  Up/Down/Wheel+Enter/ESC");
@@ -252,7 +335,7 @@ int QTuiMenu::exec()
                     line = QString("  1-%1/Up/Down+Enter/Click/ESC").arg(items.size());
                 }
             } else {
-                const int visIdx = scrollOffset + row - 1;
+                const int visIdx = scrollOffset + row - headerRows;
                 if (visIdx < 0 || visIdx >= filteredCount) {
                     line = QString();
                 } else {
@@ -264,7 +347,7 @@ int QTuiMenu::exec()
                     } else {
                         line = QString("%1 %2 %3").arg(mark).arg(rawIdx + 1, 2).arg(item.label);
                     }
-                    if (!item.hint.isEmpty()) {
+                    if (!review && !item.hint.isEmpty()) {
                         line += QStringLiteral("  ") + item.hint;
                     }
                 }
@@ -327,6 +410,12 @@ int QTuiMenu::exec()
                 case VK_DOWN:
                     *out = 1;
                     return true;
+                case VK_PRIOR:
+                    *out = 2;
+                    return true;
+                case VK_NEXT:
+                    *out = 4;
+                    return true;
                 }
             }
             if (!GetNumberOfConsoleInputEvents(hStdin, &numEvents) || numEvents == 0) {
@@ -362,11 +451,26 @@ int QTuiMenu::exec()
         }
         highlighted = (highlighted + 1) % count;
     };
-    auto acceptCurrent = [&]() {
-        if (highlighted >= 0 && highlighted < filteredIndices.size()) {
-            result = filteredIndices[highlighted];
-            done   = true;
+    auto scrollDetails = [&](int rows) {
+        detailOffset = qBound(0, detailOffset + rows, lastDetailOffset());
+        renderOverlay();
+    };
+    auto choose = [&](int index) {
+        if (index < 0 || index >= filteredIndices.size()) {
+            return;
         }
+        if (review && index != highlighted) {
+            highlighted = index;
+            renderOverlay();
+            return;
+        }
+        if (detailOffset < lastDetailOffset()) {
+            scrollDetails(headerRows);
+            return;
+        }
+        highlighted = index;
+        result      = filteredIndices[index];
+        done        = true;
     };
 
     while (!done) {
@@ -387,6 +491,10 @@ int QTuiMenu::exec()
             renderOverlay();
             continue;
         }
+        if (review && (byte == 2 || byte == 4)) {
+            scrollDetails(byte == 2 ? -headerRows : headerRows);
+            continue;
+        }
 #endif
 
         if (byte == 0x1B) {
@@ -399,6 +507,11 @@ int QTuiMenu::exec()
                     } else if (seq[1] == 'B') {
                         moveDown();
                         renderOverlay();
+                    } else if (seq[1] == '5' || seq[1] == '6') {
+                        char end = 0;
+                        if (readByte(&end, 50) && end == '~' && review) {
+                            scrollDetails(seq[1] == '5' ? -headerRows : headerRows);
+                        }
                     }
                     /* SGR mouse: ESC [ < params M/m */
                     if (seq[1] == '<') {
@@ -419,22 +532,23 @@ int QTuiMenu::exec()
                                 continue;
                             }
                             /* Ignore modifier bits, but keep motion and button bits. */
-                            const int button = btnFlags & ~(4 | 8 | 16);
+                            const int button   = btnFlags & ~(4 | 8 | 16);
+                            const int col      = parts[1].toInt();
+                            const int row      = parts[2].toInt();
+                            const int firstRow = startY + headerRows + 1;
                             if (button == 0) {
-                                const int col      = parts[1].toInt();
-                                const int row      = parts[2].toInt();
-                                const int firstRow = startY + 2; /* SGR is 1-based, skip title. */
                                 if (col < 1 || col > menuW || row < firstRow
                                     || row >= firstRow + visibleCount) {
                                     continue;
                                 }
-                                const int visIdx = scrollOffset + (row - firstRow);
-                                if (visIdx < filteredIndices.size()) {
-                                    highlighted = visIdx;
-                                    acceptCurrent();
-                                }
+                                choose(scrollOffset + (row - firstRow));
                             }
                             if (button == 64 || button == 65) {
+                                if (review && row > startY && row < firstRow && col >= 1
+                                    && col <= menuW) {
+                                    scrollDetails(button == 64 ? -1 : 1);
+                                    continue;
+                                }
                                 if (button == 64) {
                                     moveUp();
                                 } else {
@@ -458,7 +572,7 @@ int QTuiMenu::exec()
                 }
             }
         } else if (byte == 0x0D || byte == 0x0A) {
-            acceptCurrent();
+            choose(highlighted);
         } else if (searchable && (byte == 0x7F || byte == 0x08)) {
             if (!searchQuery.isEmpty()) {
                 searchQuery.chop(1);
@@ -482,11 +596,7 @@ int QTuiMenu::exec()
             scrollOffset = 0;
             renderOverlay();
         } else if (!searchable && byte >= '1' && byte <= '9') {
-            int idx = byte - '1';
-            if (idx < filteredIndices.size()) {
-                result = filteredIndices[idx];
-            }
-            done = true;
+            choose(byte - '1');
         } else if (byte == 0x03) {
             done = true;
         } else if (!searchable && byte == 'q') {

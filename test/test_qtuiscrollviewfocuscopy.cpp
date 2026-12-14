@@ -61,6 +61,8 @@ private slots:
     void toolGroupStopsAtImportantResults();
     void toolGroupAcceptsReverseCompletion();
     void longMixedSequence();
+    void unchangedPolls();
+    void mixedUpdates();
     void repeatedIssuesKeepReason();
     void regroupWhileReading();
 };
@@ -285,6 +287,59 @@ void Test::toolGroupAcceptsReverseCompletion()
     const auto plain = view.copyFocusedAsPlainText();
     QVERIFY(plain.contains("earlier"));
     QVERIFY(plain.indexOf("earlier") < plain.indexOf("later"));
+}
+
+void Test::unchangedPolls()
+{
+    QTuiScrollView view;
+    const QString  timeout = R"({"messages":[],"status":"ok","timed_out":true})";
+    for (int i = 0; i < 100; ++i)
+        appendTool(view, "wait_agent", timeout);
+    const auto folded = renderTools(view);
+    QVERIFY(folded.contains("no new messages ×100"));
+    QVERIFY(!folded.contains("done"));
+    view.setFocusedBlockIdx(0);
+    QCOMPARE(view.copyFocusedAsPlainText().count(timeout), 100);
+    view.setToolDetailsVisible(true);
+    const auto expanded = renderTools(view);
+    QVERIFY(expanded.contains(timeout));
+    QVERIFY(!expanded.contains("done"));
+    view.setToolDetailsVisible(false);
+    appendTool(view, "wait_agent", R"({"messages":["ready"],"status":"ok","timed_out":false})");
+    for (int i = 0; i < 3; ++i)
+        appendTool(
+            view,
+            "agent_status",
+            QString(
+                R"({"status":"ok","task_id":"worker","run_status":"running","tail":"","elapsed_seconds":%1})")
+                .arg(i));
+    appendTool(
+        view,
+        "agent_status",
+        R"({"status":"ok","task_id":"worker","run_status":"failed","tail":"broken"})");
+    appendTool(view, "wait_agent", timeout, Status::Failure);
+    const auto results = renderTools(view);
+    QVERIFY(results.contains("ready"));
+    QVERIFY(results.contains("running · worker ×3"));
+    QVERIFY(results.contains("broken"));
+    QVERIFY(results.contains("Task failed · worker"));
+    QVERIFY(results.contains("✗"));
+}
+
+void Test::mixedUpdates()
+{
+    QTuiScrollView view;
+    for (int i = 0; i < 100; ++i)
+        appendTool(view, "bash", QString::number(i));
+    appendTool(view, "read_file", "source");
+    appendTool(view, "memory_write", "Saved memory 'note' to project scope");
+    appendTool(view, "edit_file", "Successfully edited file: example.txt");
+    appendTool(view, "todo_update", "Updated todo #1");
+    const auto folded = renderTools(view);
+    QVERIFY(folded.contains("104 tool calls · 100 bash · 1 read · 3 updates"));
+    QVERIFY(!folded.contains("double-click"));
+    view.setFocusedBlockIdx(0);
+    QVERIFY(view.copyFocusedAsPlainText().contains("example.txt"));
 }
 
 void Test::longMixedSequence()

@@ -71,6 +71,8 @@ public:
      *        Hidden when count == 0.
      */
     void setTaskCount(int count);
+    void setPlanOpen(bool open) { planOpen_ = open; }
+    void setDetailsVisible(bool visible) { detailsVisible_ = visible; }
     /** @brief Whether to draw the pill in attention (blink) mode. */
     void setTaskAlert(bool alert);
     /** @brief Whether the pill currently has keyboard focus (Down-arrow parked). */
@@ -88,7 +90,7 @@ public:
      */
     void setGoalIndicator(const QString &text, const QString &statusTag);
     void resetProgress();
-    void startTimers();
+    void startTimers(bool resetStatistics = true);
     void stopTimers(); /* Stop animation + timer (idle state) */
     void tick();
 
@@ -105,7 +107,6 @@ public:
 private:
     QString       currentStatus;
     int           spinnerIndex  = 0;
-    int           dotIndex      = 0;
     int           toolCallCount = 0;
     QString       lastToolDetail;
     QString       toolPreview;
@@ -122,6 +123,8 @@ private:
     QElapsedTimer totalTimer;
     bool          running = false; /* true = agent executing, false = idle */
 
+    bool detailsVisible_  = false;
+    bool planOpen_        = false;
     int  taskCount_       = 0;
     bool taskAlert_       = false;
     bool taskPillFocused_ = false;
@@ -144,7 +147,6 @@ private:
     QString contextChip() const;
 
     static const QStringList spinnerFrames;
-    static const QStringList dotFrames;
 };
 
 #endif // QTUISTATUSBAR_H

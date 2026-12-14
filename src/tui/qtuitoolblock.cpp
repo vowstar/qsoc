@@ -6,6 +6,7 @@
 #include "tui/qtuiwidget.h"
 
 #include <utility>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -154,10 +155,50 @@ QStringList QTuiToolBlock::shellIssues() const
     return issues;
 }
 
+void QTuiToolBlock::classifyPoll()
+{
+    poll_.clear();
+    pollLabel_.clear();
+    if (status != Status::Success || !summary.isEmpty()
+        || (toolName != "wait_agent" && toolName != "agent_status"))
+        return;
+    auto result = QJsonDocument::fromJson(body.join(QLatin1Char('\n')).toUtf8()).object();
+    if (result.value("status") != "ok")
+        return;
+    if (toolName == "wait_agent") {
+        if (result.size() != 3 || !result.value("timed_out").toBool()
+            || result.value("messages") != QJsonValue(QJsonArray{}))
+            return;
+        pollLabel_ = QStringLiteral("Wait timed out · no new messages");
+    } else {
+        const auto id    = result.value("task_id").toString();
+        const auto state = result.value("run_status").toString();
+        if (state == "failed" || state == "aborted" || state == "stuck") {
+            issues_.append(QStringLiteral("Task %1 · %2").arg(state, id));
+            return;
+        }
+        if (id.isEmpty() || (state != "running" && state != "pending")
+            || !result.value("tail").isString() || !result.value("tail").toString().isEmpty()
+            || result.contains("error") || result.contains("warning"))
+            return;
+        result.remove("elapsed_seconds");
+        pollLabel_ = QStringLiteral("%1 · %2").arg(state, id);
+    }
+    poll_ = QJsonDocument(result).toJson(QJsonDocument::Compact);
+}
+
 QTuiToolBlock::Activity QTuiToolBlock::classifyActivity() const
 {
     if (status != Status::Success || !summary.isEmpty() || !issues_.isEmpty())
         return Activity::Other;
+    if (!pollLabel_.isEmpty())
+        return Activity::Poll;
+    if (compactTodo()
+        || (body.size() == 1
+            && ((toolName == "memory_write" && body.first().startsWith("Saved memory '"))
+                || (toolName == "edit_file" && body.first().startsWith("Successfully edited file: "))
+                || (toolName == "write_file" && body.first().startsWith("Successfully wrote ")))))
+        return Activity::Update;
     if (toolName == QStringLiteral("bash"))
         return Activity::Shell;
     if (toolName == QStringLiteral("bash_manage"))
@@ -213,7 +254,8 @@ void QTuiToolBlock::finish(Status status, const QString &summary)
     this->summary  = summary;
     this->finished = true;
     issues_        = shellIssues();
-    activity_      = classifyActivity();
+    classifyPoll();
+    activity_ = classifyActivity();
     setDetailsVisible(groupOpen_);
     invalidate();
 }
@@ -228,8 +270,10 @@ void QTuiToolBlock::setDetailsVisible(bool visible)
 {
     setFolded(
         !visible
-        && (hasSuccessHeader() || canPreview() || compactTodo()
-            || (!issues_.isEmpty() && body.size() > 2)));
+        && (hasSuccessHeader() || canPreview() || activity_ == Activity::Update
+            || activity_ == Activity::Poll
+            || (toolName == "todo_list" && status == Status::Success && !summary.isEmpty())
+            || (toolName == "bash" && !issues_.isEmpty() && body.size() > 2)));
 }
 
 void QTuiToolBlock::layout(int width)
@@ -241,10 +285,17 @@ void QTuiToolBlock::layout(int width)
     layoutDirty = false;
     rows.clear();
 
+    if (folded && activity_ == Activity::Poll) {
+        rows.append(QList<QTuiStyledRun>{cyanDimRun(QStringLiteral("▸ ")), dimRun(pollLabel_)});
+        return;
+    }
+    if (folded && toolName == "todo_list" && !summary.isEmpty()) {
+        rows.append(QList<QTuiStyledRun>{cyanDimRun(QStringLiteral("▸ ")), dimRun(summary)});
+        return;
+    }
     const bool showList = !folded && status == Status::Success
-                          && toolName == QStringLiteral("todo_list") && summary.isEmpty()
-                          && !body.isEmpty();
-    if (showList || (folded && compactTodo())) {
+                          && toolName == QStringLiteral("todo_list") && !body.isEmpty();
+    if (showList || (folded && activity_ == Activity::Update)) {
         rows.append(
             QList<QTuiStyledRun>{
                 cyanDimRun(folded ? QStringLiteral("▸ ") : QStringLiteral("▾ ")),
@@ -281,8 +332,7 @@ void QTuiToolBlock::layout(int width)
         rows.append(
             QList<QTuiStyledRun>{
                 cyanDimRun(QStringLiteral("│ ")),
-                dimRun(
-                    QStringLiteral("▸ %1 earlier lines · double-click to expand").arg(firstLine))});
+                dimRun(QStringLiteral("▸ %1 earlier lines").arg(firstLine))});
     } else if (folded && hasSuccessHeader()) {
         firstLine = 2;
     } else if (folded) {
@@ -315,6 +365,8 @@ void QTuiToolBlock::layout(int width)
         footer.append(cyanDimRun(QStringLiteral("╰ ")));
         switch (status) {
         case Status::Success:
+            if (activity_ == Activity::Poll)
+                break;
             if (!issues_.isEmpty())
                 footer.append(
                     colored(QStringLiteral("! Check output · "), QTuiFgColor::Yellow, true));
@@ -342,7 +394,9 @@ void QTuiToolBlock::layout(int width)
             break;
         }
         QTuiStyledRun summaryRun;
-        if (!summary.isEmpty()) {
+        if (activity_ == Activity::Poll) {
+            summaryRun.text = pollLabel_;
+        } else if (!summary.isEmpty()) {
             summaryRun.text = summary;
         } else if (status == Status::Failure) {
             summaryRun.text = QStringLiteral("failed");
@@ -355,7 +409,9 @@ void QTuiToolBlock::layout(int width)
         } else if (status == Status::Background) {
             summaryRun.text = QStringLiteral("dispatched, check task status");
         } else if (!issues_.isEmpty()) {
-            summaryRun.text = QStringLiteral("shell exited successfully");
+            summaryRun.text = toolName == "agent_status"
+                                  ? issues_.first()
+                                  : QStringLiteral("shell exited successfully");
         } else if (toolName == "bash_manage" && (detail == "kill" || detail == "terminate")) {
             summaryRun.text = QStringLiteral("stop request handled");
         } else {

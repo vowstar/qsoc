@@ -27,6 +27,7 @@ public:
         QString sourceLabel, QString mimeType, int widthPx, int heightPx, QByteArray bytes);
 
     void layout(int width) override;
+    void layoutInViewport(int width, int height);
     int  rowCount() const override;
     void paintRow(
         QTuiScreen &screen,
@@ -63,6 +64,14 @@ public:
      * future placement escapes, and the scroll view emits a clear
      * for any placement that was active on the prior frame. */
     bool isFoldable() const override { return true; }
+    void setFullPreview(bool full) { fullPreview = full; }
+    bool isCompactPreview() const { return compactPreview; }
+    bool groupable() const
+    {
+        return isFolded() && !bytes.isEmpty() && status.isEmpty() && !fullPreview;
+    }
+    bool groupOpen() const { return groupOpen_; }
+    void setGroupOpen(bool open) { groupOpen_ = open; }
     bool userExpanded() const { return userExpanded_; }
     void setUserExpanded(bool open)
     {
@@ -121,6 +130,9 @@ private:
 
     QString sourceFile;
     bool    userExpanded_          = false;
+    bool    groupOpen_             = false;
+    bool    fullPreview            = false;
+    bool    compactPreview         = false;
     bool    released               = false;
     int     layoutMaxRows          = 0;
     quint64 layoutGraphicsRevision = 0;

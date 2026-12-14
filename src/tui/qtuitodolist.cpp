@@ -10,7 +10,7 @@
 int QTuiTodoList::lineCount() const
 {
     if (visible && !plan_.heading.isEmpty())
-        return plan_.detail.isEmpty() ? 1 : 2;
+        return plan_.singleLine || plan_.detail.isEmpty() ? 1 : 2;
     if (!visible || items.isEmpty()) {
         return 0;
     }
@@ -22,13 +22,25 @@ void QTuiTodoList::render(QTuiScreen &screen, int startY, int width)
     if (!plan_.heading.isEmpty()) {
         QString       heading = plan_.heading.size() <= width ? plan_.heading : plan_.compact;
         const QString hint    = QStringLiteral(" | Ctrl+B");
-        if (heading.size() + hint.size() <= width)
+        if (plan_.singleLine) {
+            const int room = width - qMin(22, QTuiText::visualWidth(plan_.detail)) - 3;
+            if (heading.size() > room)
+                heading = plan_.compact.size() <= room ? plan_.compact
+                                                       : QStringLiteral("Plan ") + plan_.progress;
+            if (heading.size() + 16 > width)
+                heading = plan_.progress;
+            heading += QStringLiteral(" | ") + plan_.detail;
+            if (!plan_.blocker.isEmpty()
+                && QTuiText::visualWidth(heading) + plan_.blocker.size() + 3 <= width)
+                heading += QStringLiteral(" | ") + plan_.blocker;
+        }
+        if (!plan_.singleLine && heading.size() + hint.size() <= width)
             heading += hint;
         const auto color = plan_.error              ? QTuiFgColor::Yellow
                            : plan_.detail.isEmpty() ? QTuiFgColor::Green
                                                     : QTuiFgColor::Default;
         screen.putString(0, startY, QTuiText::truncate(heading, width), false, false, false, color);
-        if (plan_.detail.isEmpty())
+        if (plan_.singleLine || plan_.detail.isEmpty())
             return;
 
         QString detail = plan_.detail;
@@ -97,7 +109,7 @@ void QTuiTodoList::render(QTuiScreen &screen, int startY, int width)
     }
 }
 
-void QTuiTodoList::setPlanRows(const QList<QSocTask::Row> &rows)
+void QTuiTodoList::setPlanRows(const QList<QSocTask::Row> &rows, bool compact)
 {
     plan_ = {};
     QSet<QString> completed;
@@ -127,6 +139,8 @@ void QTuiTodoList::setPlanRows(const QList<QSocTask::Row> &rows)
         return;
     }
 
+    plan_.singleLine = compact;
+    plan_.progress   = count;
     int     ready = 0, blocked = 0, marked = 0;
     QString pending, blockedTitle;
     for (const auto &row : rows) {

@@ -4,9 +4,12 @@
 #include "tui/qtuiscrollview.h"
 
 #include "tui/qtuicodeblock.h"
+#include "tui/qtuidiffblock.h"
 #include "tui/qtuiimagepreviewblock.h"
 #include "tui/qtuitoolblock.h"
 #include "tui/qtuiwidget.h"
+
+#include <QSet>
 
 #include <numeric>
 #include <utility>
@@ -417,33 +420,84 @@ void QTuiScrollView::appendPartial(const QString &text, LineStyle style)
     }
 }
 
-QString QTuiScrollView::ToolGroup::label() const
+QString QTuiScrollView::ToolGroup::label(int width) const
 {
+    if (images == count)
+        return (open ? QStringLiteral("▾ %1 images") : QStringLiteral("▸ %1 images")).arg(count);
+    if (files) {
+        const QString prefix    = (open ? QStringLiteral("▾ ") : QStringLiteral("▸ "))
+                                  + QString::number(files);
+        const QString counts    = QStringLiteral(" +%1 −%2").arg(diffAdds).arg(diffDels);
+        const QString noun      = files == 1 ? QStringLiteral(" file") : QStringLiteral(" files");
+        const QString labelText = prefix + noun + QStringLiteral(" changed") + counts;
+        if (labelText.size() <= width)
+            return labelText;
+        return prefix + (prefix.size() + noun.size() + counts.size() <= width ? noun : QString())
+               + counts;
+    }
+    if (!poll.isEmpty())
+        return (open ? QStringLiteral("▾ ") : QStringLiteral("▸ ")) + poll
+               + QStringLiteral(" ×%1").arg(count);
     if (!issue.isEmpty())
         return (open ? QStringLiteral("▾ ") : QStringLiteral("▸ "))
                + (failed ? QStringLiteral("✗ failed ×%1 · ")
                          : QStringLiteral("! Check output ×%1 · "))
                      .arg(count)
                + issue;
-    QString text
-        = (open ? QStringLiteral("▾ %1 tool calls") : QStringLiteral("▸ %1 tool calls")).arg(count);
+    const int calls = count - images;
+    QString   text  = (open ? QStringLiteral("▾ ") : QStringLiteral("▸ "))
+                      + (calls == 1 ? QStringLiteral("1 tool call")
+                                    : QStringLiteral("%1 tool calls").arg(calls));
+    if (images)
+        text += images == 1 ? QStringLiteral(" · 1 image")
+                            : QStringLiteral(" · %1 images").arg(images);
     if (shell)
         text += QStringLiteral(" · %1 bash").arg(shell);
     if (reads)
         text += reads == 1 ? QStringLiteral(" · 1 read") : QStringLiteral(" · %1 reads").arg(reads);
-    const int searches = count - shell - reads;
+    if (updates)
+        text += updates == 1 ? QStringLiteral(" · 1 update")
+                             : QStringLiteral(" · %1 updates").arg(updates);
+    const int searches = calls - shell - reads - updates;
     if (searches)
         text += searches == 1 ? QStringLiteral(" · 1 search")
                               : QStringLiteral(" · %1 searches").arg(searches);
-    return text
-           + (open ? QStringLiteral(" · double-click to collapse")
-                   : QStringLiteral(" · double-click to expand"));
+    return text;
 }
 
-QTuiScrollView::ToolGroup QTuiScrollView::toolGroupAt(int index) const
+QTuiScrollView::ToolGroup QTuiScrollView::diffGroupAt(int index) const
 {
-    ToolGroup group;
+    ToolGroup     group;
+    QSet<QString> paths;
     for (int i = index; i < static_cast<int>(blocks.size()); ++i) {
+        const auto *diff = dynamic_cast<const QTuiDiffBlock *>(blocks[i].get());
+        if (!diff)
+            break;
+        group.count = i - index + 1;
+        group.diffAdds += diff->additions();
+        group.diffDels += diff->deletions();
+        group.open = group.open || diff->groupOpen();
+        paths.insert(diff->path());
+    }
+    group.files = static_cast<int>(paths.size());
+    return group;
+}
+
+QTuiScrollView::ToolGroup QTuiScrollView::groupAt(int index) const
+{
+    if (dynamic_cast<const QTuiDiffBlock *>(blocks[index].get()))
+        return diffGroupAt(index);
+    ToolGroup   group;
+    const auto *first = dynamic_cast<const QTuiToolBlock *>(blocks[index].get());
+    for (int i = index; i < static_cast<int>(blocks.size()); ++i) {
+        if (auto *image = dynamic_cast<const QTuiImagePreviewBlock *>(blocks[i].get())) {
+            if (!image->groupable() || !group.issue.isEmpty() || !group.poll.isEmpty())
+                break;
+            ++group.images;
+            group.count = i - index + 1;
+            group.open  = group.open || image->groupOpen();
+            continue;
+        }
         const auto *tool = dynamic_cast<const QTuiToolBlock *>(blocks[i].get());
         if (!tool)
             break;
@@ -451,14 +505,17 @@ QTuiScrollView::ToolGroup QTuiScrollView::toolGroupAt(int index) const
         if (issue.isEmpty() && tool->activity() == QTuiToolBlock::Activity::Other)
             break;
         if (index == i) {
+            group.poll   = tool->pollLabel();
             group.issue  = issue;
             group.failed = tool->resultStatus() == QTuiToolBlock::Status::Failure;
         } else if (
-            issue != group.issue
+            issue != group.issue || group.poll != tool->pollLabel()
+            || (!group.poll.isEmpty() && first && !tool->samePoll(*first))
             || group.failed != (tool->resultStatus() == QTuiToolBlock::Status::Failure)) {
             break;
         }
         group.count = i - index + 1;
+        group.updates += tool->activity() == QTuiToolBlock::Activity::Update;
         group.shell += tool->activity() == QTuiToolBlock::Activity::Shell;
         group.reads += tool->activity() == QTuiToolBlock::Activity::Read;
         group.open = group.open || tool->groupOpen();
@@ -466,12 +523,12 @@ QTuiScrollView::ToolGroup QTuiScrollView::toolGroupAt(int index) const
     return group;
 }
 
-int QTuiScrollView::layoutBlocks(int width)
+int QTuiScrollView::layoutBlocks(int width, int height)
 {
     display_.assign(blocks.size(), {});
     int total = 0;
     for (int index = 0; index < static_cast<int>(blocks.size());) {
-        const auto group = toolGroupAt(index);
+        const auto group = groupAt(index);
         if (group.count > 1) {
             display_[index].group = group;
             ++display_[index].rows;
@@ -479,7 +536,10 @@ int QTuiScrollView::layoutBlocks(int width)
         }
         if (group.count == 1 || group.open) {
             for (int i = index; i < index + group.count; ++i) {
-                blocks[i]->layout(width);
+                if (auto *image = dynamic_cast<QTuiImagePreviewBlock *>(blocks[i].get()))
+                    image->layoutInViewport(width, height);
+                else
+                    blocks[i]->layout(width);
                 display_[i].rows += blocks[i]->rowCount();
                 total += blocks[i]->rowCount();
             }
@@ -509,7 +569,7 @@ void QTuiScrollView::render(QTuiScreen &screen, int startRow, int height, int wi
     }
     const bool pinned       = scrollOffset > 0 && lastRenderWidth_ == contentWidth
                               && first < display_.size();
-    int        totalVisible = layoutBlocks(contentWidth);
+    int        totalVisible = layoutBlocks(contentWidth, height);
 
     /* Streaming partial line is treated as a virtual trailing block
      * for paint purposes. Avoids reallocating a real PlainLineBlock
@@ -613,7 +673,7 @@ void QTuiScrollView::render(QTuiScreen &screen, int startRow, int height, int wi
                 screen.putString(
                     0,
                     screenY,
-                    group.label().left(contentWidth),
+                    group.label(contentWidth).left(contentWidth),
                     false,
                     group.issue.isEmpty(),
                     false,
@@ -737,6 +797,12 @@ QString QTuiScrollView::blockSelectedLogicalText(
     if (blockIdx < 0 || blockIdx >= static_cast<int>(blocks.size())) {
         return {};
     }
+    if (blockIdx < static_cast<int>(display_.size()) && display_[blockIdx].group.files) {
+        if (!display_[blockIdx].group.open || rowEndInBlock == 0)
+            return {};
+        rowStartInBlock = qMax(0, rowStartInBlock - 1);
+        --rowEndInBlock;
+    }
     return blocks[blockIdx]->selectedLogicalText(rowStartInBlock, colStart, rowEndInBlock, colEnd);
 }
 
@@ -807,9 +873,15 @@ void QTuiScrollView::toggleFocusedFold(bool groupHeader)
     }
     const auto group = focusedGroup();
     if (groupHeader && group.count > 1) {
-        for (int i = 0; i < group.count; ++i)
-            static_cast<QTuiToolBlock *>(blocks[focusedBlockIdx_ + i].get())
-                ->setGroupOpen(!group.open && i == 0);
+        for (int i = 0; i < group.count; ++i) {
+            auto *member = blocks[focusedBlockIdx_ + i].get();
+            if (auto *image = dynamic_cast<QTuiImagePreviewBlock *>(member))
+                image->setGroupOpen(!group.open && i == 0);
+            else if (group.files)
+                static_cast<QTuiDiffBlock *>(member)->setGroupOpen(!group.open && i == 0);
+            else
+                static_cast<QTuiToolBlock *>(member)->setGroupOpen(!group.open && i == 0);
+        }
         const auto row = std::find(rowToBlock_.begin(), rowToBlock_.end(), focusedBlockIdx_);
         anchorRow_     = row == rowToBlock_.end() ? 0 : static_cast<int>(row - rowToBlock_.begin());
         if (!group.open)
@@ -817,10 +889,15 @@ void QTuiScrollView::toggleFocusedFold(bool groupHeader)
         return;
     }
     if (auto *image = dynamic_cast<QTuiImagePreviewBlock *>(block.get())) {
-        image->setUserExpanded(image->isFolded());
+        image->setUserExpanded(image->isFolded() || image->isCompactPreview());
         if (image->userExpanded())
             anchorRow_ = 0;
         return;
+    }
+    if (auto *diff = dynamic_cast<QTuiDiffBlock *>(block.get())) {
+        if (!group.files)
+            diff->setGroupOpen(diff->isFolded());
+        anchorRow_ = 0;
     }
     block->setFolded(!block->isFolded());
 }
@@ -970,6 +1047,8 @@ void QTuiScrollView::foldAllImagePreviews()
     for (auto &block : blocks) {
         if (dynamic_cast<QTuiImagePreviewBlock *>(block.get()) != nullptr) {
             block->setFolded(true);
+        } else if (dynamic_cast<QTuiDiffBlock *>(block.get())) {
+            block->setFolded(false);
         } else if (
             const auto *code = dynamic_cast<QTuiCodeBlock *>(block.get());
             code != nullptr && code->isSvg()) {

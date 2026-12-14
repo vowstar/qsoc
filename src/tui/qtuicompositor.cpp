@@ -349,6 +349,7 @@ void QTuiCompositor::appendSvgFigure(
     auto block = std::make_unique<QTuiImagePreviewBlock>(
         label, QString::fromLatin1(QSocSvg::mimeType()), 0, 0, QByteArray());
     auto *figure = block.get();
+    figure->setFullPreview(true);
     scrollView.appendBlock(std::move(block));
     if (!drawsFigures()) {
         figure->setFolded(true);

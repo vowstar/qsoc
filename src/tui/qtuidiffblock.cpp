@@ -13,6 +13,10 @@
 
 namespace {
 
+constexpr int fullDiffLimit = 6;
+constexpr int previewLimit  = 20;
+constexpr int previewRows   = 3;
+
 QTuiStyledRun coloredRun(const QString &text, QTuiFgColor fg, bool bold = false, bool dim = false)
 {
     QTuiStyledRun run;
@@ -53,19 +57,23 @@ bool isBoldKind(QTuiDiffBlock::Kind kind)
 } // namespace
 
 QTuiDiffBlock::QTuiDiffBlock(QString headerA, QString headerB)
-    : headerA(std::move(headerA))
-    , headerB(std::move(headerB))
 {
-    /* Stash the unified-diff headers as the first two source rows so
-     * the copy paths produce a fully self-contained patch without the
-     * caller needing to remember to add them. */
-    sourceRows.append({.kind = Kind::Header, .text = QStringLiteral("--- ") + this->headerA});
-    sourceRows.append({.kind = Kind::Header, .text = QStringLiteral("+++ ") + this->headerB});
+    if (headerA.startsWith(QStringLiteral("--- ")))
+        headerA.remove(0, 4);
+    if (headerB.startsWith(QStringLiteral("+++ ")))
+        headerB.remove(0, 4);
+    path_ = headerB.startsWith(QStringLiteral("b/")) ? headerB.mid(2) : headerB;
+    sourceRows.append({.kind = Kind::Header, .text = QStringLiteral("--- ") + headerA});
+    sourceRows.append({.kind = Kind::Header, .text = QStringLiteral("+++ ") + headerB});
 }
 
 void QTuiDiffBlock::addRow(Kind kind, const QString &text)
 {
     sourceRows.append({.kind = kind, .text = text});
+    additions_ += kind == Kind::Add;
+    deletions_ += kind == Kind::Del;
+    if ((kind == Kind::Add || kind == Kind::Del) && additions_ + deletions_ == fullDiffLimit + 1)
+        setFolded(true);
     invalidate();
 }
 
@@ -81,10 +89,28 @@ void QTuiDiffBlock::layout(int width)
 
     if (folded) {
         QTuiStyledRun run;
-        run.text   = QStringLiteral("▸ diff %1 (%2 rows)").arg(headerB).arg(sourceRows.size() - 2);
-        run.dim    = true;
-        run.italic = true;
+        const QString counts    = QStringLiteral("+%1 −%2").arg(additions_).arg(deletions_);
+        const QString prefix    = (width < 32 ? QStringLiteral("▸ ") : QStringLiteral("▸ Diff "))
+                                  + counts + QLatin1Char(' ');
+        const int     available = width - QTuiText::visualWidth(prefix);
+        const QString file      = QTuiText::visualWidth(path_) <= available
+                                      ? path_
+                                      : path_.section(QLatin1Char('/'), -1);
+        run.text                = prefix + QTuiText::truncate(file, available);
+        run.fg                  = QTuiFgColor::Cyan;
         rows.append({.runs = QList<QTuiStyledRun>{run}, .logicalLineIndex = -1});
+        const int changes = additions_ + deletions_;
+        if (changes > fullDiffLimit && changes <= previewLimit) {
+            for (const Row &row : std::as_const(sourceRows)) {
+                if (row.kind != Kind::Add && row.kind != Kind::Del)
+                    continue;
+                rows.append(
+                    {.runs = {coloredRun(QTuiText::truncate(row.text, width), colorFor(row.kind))},
+                     .logicalLineIndex = -1});
+                if (rows.size() > previewRows)
+                    break;
+            }
+        }
         return;
     }
 
@@ -138,7 +164,8 @@ void QTuiDiffBlock::layout(int width)
     }
 
     const int digits       = QString::number(maxNo).size();
-    const int gutterWidth  = digits + 3; /* "<num> <sign> " */
+    const int gutterWidth  = width >= digits + 5 ? digits + 3
+                                                 : qBound(0, width - 2, 1); /* "<num> <sign> " */
     const int blankGutter  = gutterWidth;
     const int contentWidth = std::max(1, width - gutterWidth);
 
@@ -171,8 +198,10 @@ void QTuiDiffBlock::layout(int width)
         const int     lineIdx = logicalLines_.size();
         logicalLines_.append(content);
 
-        const QString gutter = QStringLiteral("%1 %2 ").arg(item.lineNo, digits).arg(item.sign);
-        const QString blank  = QString(blankGutter, QLatin1Char(' '));
+        const QString gutter
+            = gutterWidth <= 1 ? QString(gutterWidth, item.sign)
+                               : QStringLiteral("%1 %2 ").arg(item.lineNo, digits).arg(item.sign);
+        const QString blank = QString(blankGutter, QLatin1Char(' '));
 
         const QList<QTuiVisualRow> wrapped = qtuiWrapStyledRuns(
             QList<QTuiStyledRun>{coloredRun(content, color, bold, dim)}, lineIdx, contentWidth);

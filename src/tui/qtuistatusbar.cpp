@@ -23,11 +23,10 @@ QString commandPreview(QString command)
 } // namespace
 
 const QStringList QTuiStatusBar::spinnerFrames = {"-", "\\", "|", "/"};
-const QStringList QTuiStatusBar::dotFrames     = {"   ", ".  ", ".. ", "..."};
 
 int QTuiStatusBar::lineCount() const
 {
-    return userLine_.isEmpty() ? 1 : 2;
+    return 1 + !userLine_.isEmpty() + detailsVisible_;
 }
 
 void QTuiStatusBar::setUserLine(const QString &ansiText)
@@ -78,7 +77,22 @@ void QTuiStatusBar::render(QTuiScreen &screen, int startY, int width)
         ++startY;
     }
 
-    QString line;
+    const QString context = contextChip();
+    if (detailsVisible_) {
+        QString stats
+            = QStringLiteral("Σ ↑%1 ↓%2 | %3 tool%4")
+                  .arg(QTuiText::formatNumber(inputTokens), QTuiText::formatNumber(outputTokens))
+                  .arg(toolCallCount)
+                  .arg(toolCallCount == 1 ? QString() : QStringLiteral("s"));
+        if (totalTimer.isValid() && toolTimer.isValid())
+            stats += " | " + QTuiText::formatDuration(totalTimer.elapsed() / 1000);
+        if (!effortLevel.isEmpty())
+            stats += " [E:" + effortLevel + "]";
+        if (!modelId.isEmpty())
+            stats += " [" + modelId + "]";
+        stats += context;
+        screen.putString(0, startY++, QTuiText::truncate(stats, width), false, true);
+    }
 
     /* Right-aligned task pill (▶ N tasks). Drawn first so the main line
      * truncation can leave room. Empty when count == 0. */
@@ -110,89 +124,41 @@ void QTuiStatusBar::render(QTuiScreen &screen, int startY, int width)
             taskAlert_ || taskPillFocused_);
     }
 
-    if (!running) {
-        /* Idle state: static, no spinner/timer */
-        line = currentStatus;
-        line += remoteChip();
-        if (planMode_) {
-            line += QStringLiteral(" [⏸ PLAN]");
+    QString line = currentStatus;
+    if (running) {
+        const qint64 quiet = stepTimer.isValid() ? stepTimer.elapsed() / 1000 : 0;
+        const qint64 tool  = toolTimer.isValid() ? toolTimer.elapsed() / 1000 : -1;
+        line               = formatActivity(currentStatus, quiet, tool, mainWidth);
+        if (QTuiText::visualWidth(line) + 5 <= mainWidth) {
+            line.prepend(spinnerFrames[spinnerIndex % spinnerFrames.size()] + " ");
+            if (!toolPreview.isEmpty())
+                line += " " + toolPreview;
+            if (tool < 0 && quiet < 60)
+                line += " " + QTuiText::formatDuration(totalTimer.elapsed() / 1000);
         }
-        if (!userWatching_) {
-            line += QStringLiteral(" [away]");
-        }
-        if (!effortLevel.isEmpty()) {
-            line += " [E:" + effortLevel + "]";
-        }
-        if (!modelId.isEmpty()) {
-            line += " [" + modelId + "]";
-        }
-        line += contextChip();
-        if (!goalText_.isEmpty()) {
-            QString tag = goalStatusTag_.isEmpty() ? QString()
-                                                   : QStringLiteral("|%1").arg(goalStatusTag_);
-            line += QString(" [Goal: %1%2]").arg(goalText_, tag);
-        }
-        screen.putString(0, startY, QTuiText::truncate(line, mainWidth), false, true); /* dim */
-        return;
-    }
-
-    /* Running state: spinner + status + dots + (tokens time) + tools */
-    QString spinner = spinnerFrames[spinnerIndex % spinnerFrames.size()];
-    QString dots    = dotFrames[dotIndex % dotFrames.size()];
-
-    qint64  totalSeconds = totalTimer.isValid() ? totalTimer.elapsed() / 1000 : 0;
-    qint64  stepSeconds  = stepTimer.isValid() ? stepTimer.elapsed() / 1000 : 0;
-    QString timeStr      = QTuiText::formatDuration(totalSeconds);
-
-    QString tokenStr;
-    if (inputTokens > 0 || outputTokens > 0) {
-        tokenStr
-            = QString("Σ ↑%1 ↓%2")
-                  .arg(QTuiText::formatNumber(inputTokens), QTuiText::formatNumber(outputTokens));
-    }
-
-    QString toolInfo;
-    if (toolCallCount > 0) {
-        toolInfo = QString("[%1 tools]").arg(toolCallCount);
-    }
-
-    const qint64  toolSeconds = toolTimer.isValid() ? toolTimer.elapsed() / 1000 : -1;
-    const QString activity    = formatActivity(currentStatus, stepSeconds, toolSeconds, mainWidth);
-    QString       status      = activity;
-    if (!toolPreview.isEmpty())
-        status += QStringLiteral(" ") + toolPreview;
-    if (tokenStr.isEmpty()) {
-        line = QString("%1 %2%3 (%4)").arg(spinner, status, dots, timeStr);
-    } else {
-        line = QString("%1 %2%3 (%4 %5)").arg(spinner, status, dots, tokenStr, timeStr);
-    }
-    if (!toolInfo.isEmpty()) {
-        line += " " + toolInfo;
+    } else if ((taskCount_ || planOpen_) && (line == "Turn finished" || line == "Ready")) {
+        line = QStringLiteral("Main idle");
+        if (taskCount_)
+            line += QStringLiteral(" · background");
+        if (planOpen_)
+            line += QStringLiteral(" · plan open");
     }
     line += remoteChip();
-    if (planMode_) {
+    if (planMode_)
         line += QStringLiteral(" [⏸ PLAN]");
-    }
-    if (!userWatching_) {
+    if (!userWatching_)
         line += QStringLiteral(" [away]");
+    if (!detailsVisible_) {
+        line += context;
+        if (!effortLevel.isEmpty())
+            line += " [E:" + effortLevel + "]";
     }
-    if (!effortLevel.isEmpty()) {
-        line += QString(" [E:%1]").arg(effortLevel);
-    }
-    if (!modelId.isEmpty()) {
-        line += QString(" [%1]").arg(modelId);
-    }
-    line += contextChip();
     if (!goalText_.isEmpty()) {
-        QString tag = goalStatusTag_.isEmpty() ? QString()
-                                               : QStringLiteral("|%1").arg(goalStatusTag_);
+        const QString tag = goalStatusTag_.isEmpty() ? QString()
+                                                     : QStringLiteral("|%1").arg(goalStatusTag_);
         line += QString(" [Goal: %1%2]").arg(goalText_, tag);
     }
-
-    /* Keep the phase ahead of the spinner and truncation dots on narrow screens. */
-    if (QTuiText::visualWidth(activity) + 5 > mainWidth)
-        line = activity;
-    screen.putString(0, startY, QTuiText::truncate(line, mainWidth));
+    screen.putString(0, startY, QTuiText::truncate(line, mainWidth), false, !running);
 }
 
 void QTuiStatusBar::setStatus(const QString &status)
@@ -324,16 +290,18 @@ void QTuiStatusBar::resetProgress()
     stepTimer.restart();
 }
 
-void QTuiStatusBar::startTimers()
+void QTuiStatusBar::startTimers(bool resetStatistics)
 {
     if (running) {
         resetProgress();
         return;
     }
-    running       = true;
-    toolCallCount = 0;
-    inputTokens   = 0;
-    outputTokens  = 0;
+    running = true;
+    if (resetStatistics) {
+        toolCallCount = 0;
+        inputTokens   = 0;
+        outputTokens  = 0;
+    }
     stepTimer.start();
     totalTimer.start();
 }
@@ -352,5 +320,4 @@ void QTuiStatusBar::tick()
         return; /* Don't animate when idle */
     }
     spinnerIndex = (spinnerIndex + 1) % spinnerFrames.size();
-    dotIndex     = (dotIndex + 1) % dotFrames.size();
 }

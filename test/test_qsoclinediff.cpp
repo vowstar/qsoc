@@ -43,6 +43,19 @@ private slots:
         QVERIFY(diff.isEmpty());
     }
 
+    void wholeFileCountsPhysicalLines()
+    {
+        const QString text  = QStringLiteral("row\n").repeated(500);
+        const auto    added = QSocLineDiff::computeLineDiff({}, text);
+        QCOMPARE(added.first().text, QStringLiteral("@@ -0,0 +1,500 @@"));
+        QCOMPARE(added.size(), 501);
+        const auto removed = QSocLineDiff::computeLineDiff(text, {});
+        QCOMPARE(removed.first().text, QStringLiteral("@@ -1,500 +0,0 @@"));
+        QCOMPARE(removed.size(), 501);
+        QCOMPARE(kindString(QSocLineDiff::computeLineDiff({}, "\n")), QStringLiteral("@+"));
+        QCOMPARE(kindString(QSocLineDiff::computeLineDiff("a\n\n", {})), QStringLiteral("@--"));
+    }
+
     void testEmptyOldYieldsAllAdds()
     {
         auto diff = QSocLineDiff::computeLineDiff(QString(), QStringLiteral("a\nb\nc"));

@@ -62,8 +62,9 @@ the HTTP status or timeout. Waiting does not send another prompt or change
 the network timeout. The shell preview omits a leading directory change
 and common timeout wrappers.
 
-`Turn finished` means the current request ended. Check the plan above it
-for remaining work. `Turn stopped` and `Turn failed` identify interrupted
+`Turn finished` means the current request ended. If tasks are still running
+or the plan has open items, `Main idle` shows which work remains.
+Use `Ctrl+B` to inspect the tasks and plan. `Turn stopped` and `Turn failed` identify interrupted
 and failed requests. The transcript keeps the error details.
 `Waiting for input` accompanies an interactive request.
 
@@ -74,13 +75,28 @@ the pending alert. Set `agent.auto_status_check: false` to keep these alerts
 in the task view only.
 
 The terminal groups consecutive successful shell commands, file reads, searches,
-and other recognized queries into one line. Pending calls, file edits, figures,
-and replies stay separate. Click a group to focus it, then click again to
+and recognized updates into one line. Pending calls, warnings, figures,
+and replies stay separate. A wait timeout means no new messages arrived.
+Repeated empty waits and unchanged running or pending checks with empty
+output share a count. Todo lists with more than six items show progress
+and dependency counts. Expand the summary to read all items. Click a group to focus it, then click again to
 expand it. `Ctrl+Y` copies the full collapsed group.
 
 Use `/details` to toggle the focused block or, without a selection, the latest
 visible tool block in the transcript. `/details on` shows full tool output,
-including future calls. `/details off` restores the compact view.
+including future calls, and a row with the model, tool count and token usage.
+`/details off` restores the compact view.
+
+Patches show all changes through six changed lines, a three-line preview
+through twenty, and only the counts and file name above twenty. Adjacent
+patches share a summary. Expand the group to inspect individual patches.
+The latest raster preview uses about a third of the transcript height.
+Expand it for a larger view. Older previews share a count with adjacent routine calls. Expand the group
+to see file names.
+
+Long questions and the selected option wrap above the choices. Use
+`PgUp` and `PgDn` to review the details. `Enter` advances to the next
+page and confirms only on the last page.
 
 Long shell output shows the last three lines after twelve lines during
 execution. Completed routine results use an eight-line threshold.

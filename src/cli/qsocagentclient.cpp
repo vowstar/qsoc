@@ -176,6 +176,7 @@ bool QSocCliWorker::runAgentClientLoop(
     qint64      activeOperation    = -1;
     qint64      interruptRequestId = 0;
     qint64      turnRequestId      = 0;
+    QTimer      taskTimer;
     QTimer      interruptDeadline;
     interruptDeadline.setSingleShot(true);
     bool   planMode          = false;
@@ -474,6 +475,7 @@ bool QSocCliWorker::runAgentClientLoop(
                              : event.kind == QSocAgentRuntimeEvent::Kind::RunAborted
                                  ? QStringLiteral("Turn stopped")
                                  : QStringLiteral("Turn finished");
+                statusBarWidget.stopTimers();
                 statusBarWidget.setStatus(idleStatus);
                 compositor.render();
                 break;
@@ -516,7 +518,7 @@ bool QSocCliWorker::runAgentClientLoop(
                 }
                 if (running) {
                     clearSuggestion();
-                    statusBarWidget.startTimers();
+                    statusBarWidget.startTimers(event.text == "Reasoning");
                 } else {
                     statusBarWidget.stopTimers();
                 }
@@ -602,7 +604,12 @@ bool QSocCliWorker::runAgentClientLoop(
     const auto openResult = opened.value("result").toObject();
     if (opened.contains("error") || !openResult.value("ok").toBool())
         return fail(opened.value("error").toString(openResult.value("error").toString()));
-    applySnapshot(openResult.value("snapshot").toObject());
+    const auto initialState = openResult.value("snapshot").toObject();
+    applySnapshot(initialState);
+    if (!singleQuery && !initialState.value("messages").toArray().isEmpty()) {
+        compositor.dismissTopBanner();
+        compositor.contentView().scrollToBottom();
+    }
     if (singleQuery) {
         // The runtime sends exactly the same events as interactive mode; render
         // once for redirected output and report early/persistence errors too.
@@ -721,6 +728,7 @@ bool QSocCliWorker::runAgentClientLoop(
                 idleStatus = QSocTurnStatus::outcome(result);
             statusBarWidget.setStatus(idleStatus);
             statusBarWidget.stopTimers();
+            taskTimer.start(0);
         }
         compositor.render();
     });
@@ -826,8 +834,11 @@ bool QSocCliWorker::runAgentClientLoop(
             hideCompletion();
             if (trimmed == "/details")
                 compositor.contentView().toggleToolDetails();
-            else
-                compositor.contentView().setToolDetailsVisible(trimmed == "/details on");
+            else {
+                const bool visible = trimmed == "/details on";
+                compositor.contentView().setToolDetailsVisible(visible);
+                statusBarWidget.setDetailsVisible(visible);
+            }
             compositor.invalidate();
             compositor.render();
             return;
@@ -1114,18 +1125,23 @@ bool QSocCliWorker::runAgentClientLoop(
     });
     focusTimer.start(500);
     const auto detachTasks = qScopeGuard([&] { compositor.taskOverlay().setRegistry(nullptr); });
-    QTimer     taskTimer;
-    connect(&taskTimer, &QTimer::timeout, &compositor, [&] {
-        tasks.refresh();
-        statusBarWidget.setTaskCount(tasks.activeCount());
+    connect(&tasks, &QSocTaskRegistry::anySourceChanged, &compositor, [&] {
+        const int active = tasks.activeCount();
+        statusBarWidget.setTaskCount(active);
         QList<QSocTask::Row> todoRows;
         for (const auto &item : tasks.listAll())
             if (item.row.kind == QSocTask::Kind::Todo)
                 todoRows.append(item.row);
-        compositor.todoList().setPlanRows(todoRows);
+        compositor.todoList().setPlanRows(todoRows, active == 1);
+        statusBarWidget.setPlanOpen(compositor.todoList().hasOpenPlan());
         compositor.invalidate();
     });
-    taskTimer.start(1000);
+    taskTimer.setSingleShot(true);
+    connect(&taskTimer, &QTimer::timeout, &tasks, [&] {
+        tasks.refresh();
+        taskTimer.start(1000);
+    });
+    taskTimer.start(0);
     connect(&inputMonitor, &QAgentInputMonitor::taskOverlayRequested, &compositor, [&] {
         auto &overlay = compositor.taskOverlay();
         if (overlay.mode() != QTuiTaskOverlay::Mode::Hidden) {

@@ -41,15 +41,15 @@ public:
     void replaceHistory(const nlohmann::json &messages, bool keepViewport = false);
 
 private:
-    void render(const QSocAgentRuntimeEvent &event);
-    void startTool(const QSocAgentRuntimeEvent &event);
-    void finishTool(const QSocAgentRuntimeEvent &event);
-    void closeAnswer();
-    void resetExecution();
-    void updateTodos(const QString &name, const QString &result);
-    void appendDiff(const QString &path, const QString &before, const QString &after);
-    void appendImage(const QSocAgentRuntimeEvent &event);
-    void appendSummary(const QSocAgentRuntimeEvent &event);
+    void    render(const QSocAgentRuntimeEvent &event);
+    void    startTool(const QSocAgentRuntimeEvent &event);
+    void    finishTool(const QSocAgentRuntimeEvent &event);
+    void    closeAnswer();
+    void    resetExecution();
+    QString updateTodos(const QString &name, const QString &result);
+    void    appendDiff(const QString &path, const QString &before, const QString &after);
+    void    appendImage(const QSocAgentRuntimeEvent &event);
+    void    appendSummary(const QSocAgentRuntimeEvent &event);
 
     QTuiCompositor                &compositor;
     QHash<QString, nlohmann::json> pendingArgs;

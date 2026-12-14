@@ -292,6 +292,7 @@ private slots:
     void rendersEditAndWriteDiffsOnlyOnSuccess();
     void fillsTheTodoPane();
     void showsEachTodoOnce();
+    void longPlanPreservesFullOutput();
     void foldsOnlyRepeatedAutomaticChecks();
     void showsArgumentDetailAndOutcome();
     void echoesUserMessages();
@@ -380,6 +381,35 @@ void Test::foldsOnlyRepeatedAutomaticChecks()
     QVERIFY(visible.contains(QStringLiteral("report-5")));
     QVERIFY(visible.contains(QStringLiteral("Final conclusion")));
     QVERIFY(view.toPlainText().contains(QStringLiteral("report-2")));
+}
+
+void Test::longPlanPreservesFullOutput()
+{
+    QTuiCompositor         compositor;
+    QSocTranscriptRenderer renderer(compositor);
+    auto                  &view = compositor.contentView();
+    QString                list = QStringLiteral("Todo List:\n");
+    for (int i = 1; i <= 44; ++i)
+        list += QStringLiteral("[%1] %2. Inspect item (medium)").arg(i <= 34 ? "x" : " ").arg(i)
+                + (i == 44 ? " [in_progress]\n  Depends on: 1\n" : "\n");
+    renderer.apply(make(Kind::ToolStarted, args(json::object()), "todo_list", "list"));
+    renderer.apply(finished("todo_list", "list", list, true));
+    auto *block = view.lastBlock();
+    QVERIFY(block);
+    block->layout(100);
+    QCOMPARE(block->rowCount(), 1);
+    const auto text = view.toAnsi(100);
+    QVERIFY(text.contains("34/44 done · 10 open"));
+    QVERIFY(text.contains("1 in progress"));
+    QVERIFY(text.contains("1 with dependencies"));
+    QVERIFY(!text.contains("Inspect item"));
+    QVERIFY(!text.contains("TODO snapshot"));
+    QCOMPARE(block->toPlainText().count("Inspect item"), 44);
+    view.setToolDetailsVisible(true);
+    QCOMPARE(view.toAnsi(100).count("Inspect item"), 44);
+    QVERIFY(view.toAnsi(100).contains("Depends on: 1"));
+    view.setToolDetailsVisible(false);
+    QCOMPARE(view.toAnsi(100), text);
 }
 
 void Test::showsEachTodoOnce()
