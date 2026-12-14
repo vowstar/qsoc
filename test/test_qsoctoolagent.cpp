@@ -239,6 +239,22 @@ private slots:
             RK::None);
         QCOMPARE(QSocAgent::classifyRetry(QStringLiteral("[HTTP 413] Payload Too Large")), RK::None);
         QCOMPARE(QSocAgent::classifyRetry(QStringLiteral("some other error")), RK::None);
+        QCOMPARE(
+            QSocAgent::classifyRetry(
+                QStringLiteral("[HTTP 0] Error while reading: SSL routines::record layer failure")),
+            RK::Transient);
+        QCOMPARE(
+            QSocAgent::classifyRetry(
+                QStringLiteral("[HTTP 0] SSL handshake failed: certificate verify failed")),
+            RK::None);
+        QCOMPARE(
+            QSocAgent::classifyRetry(QStringLiteral(
+                "[HTTP 0] Error while reading: unknown\nSSL routines::record layer failure")),
+            RK::None);
+        QCOMPARE(
+            QSocAgent::classifyRetry(QStringLiteral(
+                "[HTTP 401] Error while reading: SSL routines::record layer failure")),
+            RK::None);
     }
 
     /* Backoff grows with the attempt, never exceeds the cap (+ jitter),

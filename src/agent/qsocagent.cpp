@@ -1206,6 +1206,14 @@ void QSocAgent::handleReasoningChunk(const QString &chunk)
 
 QSocAgent::RetryKind QSocAgent::classifyRetry(const QString &error)
 {
+    /* Qt can report a TLS record read failure without an HTTP status.
+     * The following lines may contain untrusted response data. */
+    if (error.startsWith(QStringLiteral("[HTTP 0] Error while reading:"))) {
+        const QString diagnostic = error.section(QLatin1Char('\n'), 0, 0);
+        if (diagnostic.contains(QStringLiteral("SSL routines::decryption failed or bad record mac"))
+            || diagnostic.contains(QStringLiteral("SSL routines::record layer failure")))
+            return RetryKind::Transient;
+    }
     /* Provider pushback: wait longer. QLLMService prefixes HTTP errors
      * with `[HTTP <code>] `, so dispatch on the code, not free text.
      * 529 is a non-standard provider "overloaded" status. */

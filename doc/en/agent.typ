@@ -1339,6 +1339,8 @@ QSoC reports exhausted credit, billing errors, and explicit spending limits imme
 
 QSoC retries temporary connection errors, timeouts, and provider overload before a reply starts. The wait increases after each retry and honors the provider's `Retry-After`. Exact reasoning loops and empty replies get one retry with a short instruction to complete the next step. Network retries and input compaction carry this instruction until the step finishes. QSoC keeps the selected model and effort.
 
+Before any reply text appears, a TLS record read failure with no HTTP status can retry the pending model request. Completed tools keep their results. Certificate verification failures stop the request.
+
 A stream cut off after visible reply text reports an incomplete response. QSoC runs tools only from complete responses. A server wait over 30 seconds or an exhausted network retry budget leaves a resumable request. Use `--resume` after the connection recovers or the wait expires. The session picks up with the saved tool results.
 
 #figure(

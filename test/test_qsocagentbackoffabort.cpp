@@ -2723,6 +2723,36 @@ private slots:
         QCOMPARE(server.requestBody(1), server.requestBody(2));
     }
 
+    void tlsReadFailureRetriesOnlyThePendingRequest()
+    {
+        MockServer server;
+        QVERIFY(server.listen());
+        SideEffectTool tool;
+        server.enqueueToolCall(tool.getName());
+        server.enqueueHeldRequest();
+        server.enqueueStream(QStringLiteral("recovered"));
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        registry.registerTool(&tool);
+        QSocAgent  agent(nullptr, &service, &registry, testConfig());
+        QSignalSpy completed(&agent, &QSocAgent::runComplete);
+        QSignalSpy retries(&agent, &QSocAgent::retrying);
+        agent.runStream(QStringLiteral("Continue"));
+        QTRY_COMPARE_WITH_TIMEOUT(server.requestCount(), 2, 5000);
+        {
+            const QSignalBlocker blocked(&service);
+            service.abortStream();
+        }
+        service.streamError(QStringLiteral(
+            "[HTTP 0] Error while reading: SSL routines::decryption failed or bad record mac"));
+        QCOMPARE(retries.count(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 5000);
+        QCOMPARE(tool.executeCount(), 1);
+        QCOMPARE(server.requestCount(), 3);
+        QCOMPARE(server.requestBody(1), server.requestBody(2));
+    }
+
     void exhaustedCreditsStopRetries()
     {
         MockServer server;
