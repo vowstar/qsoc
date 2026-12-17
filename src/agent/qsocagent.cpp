@@ -3062,8 +3062,9 @@ QString QSocAgent::buildIdentitySystemPrompt() const
         "- Read: unrestricted (any path)\n"
         "- Write: allowed directories only (project, working, user-added, temp)\n"
         "- Use path_context to manage allowed directories\n"
-        "- Relative paths resolve against the working directory, for file tools and bash "
-        "alike; ~ is the home directory. Prefer absolute paths\n");
+        "- grep paths must be relative to the workspace root.\n"
+        "- For other file tools and bash, prefer absolute paths. Relative paths start at the "
+        "working directory. ~ is the home directory.\n");
 
     /* Section 5: Using tools */
     prompt += QStringLiteral(
@@ -3375,8 +3376,7 @@ void QSocAgent::appendDynamicSystemSections(QString &prompt) const
         remoteSection += remoteToolLines();
         remoteSection += QStringLiteral(
             "\n"
-            "Use absolute remote paths in tool calls; a relative path resolves against the\n"
-            "remote working directory and ~ is the remote home, for file tools and bash alike.\n"
+            "Paths refer to the remote machine. ~ is the remote home directory.\n"
             "Do not refer to local paths unless the user explicitly asks for local-machine\n"
             "information.\n"
             "\n"

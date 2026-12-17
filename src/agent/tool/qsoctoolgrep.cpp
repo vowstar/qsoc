@@ -78,7 +78,7 @@ QString parseQuery(const json &arguments, GrepQuery *query)
         return QStringLiteral("Error: invalid grep arguments");
     }
     if (!QSocWorkspaceFs::isContainedRelative(query->path))
-        return QStringLiteral("Error: path must stay within the bound workspace");
+        return QStringLiteral("Error: use a path relative to the workspace root, such as rtl");
     if (pattern.isEmpty() || pattern.size() > 1024 || query->glob.size() > 1024
         || query->context < 0 || query->context > 5 || query->maxResults < 1
         || query->maxResults > 500)
