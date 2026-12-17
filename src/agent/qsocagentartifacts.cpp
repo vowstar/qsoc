@@ -107,7 +107,7 @@ qint64 QSocAgent::toolBatchRemainingTokens(bool reserveResults) const
 {
     const auto run = activeRun_;
     if (!run || !run->toolBatchStart || !isCurrentRun(run))
-        return 4096;
+        return toolResultTokensLimit;
     json              wire = wireMessages(requestSystemPrompt());
     QSet<std::string> complete;
     for (auto index = *run->toolBatchStart + 1; index < messages.size(); ++index) {
@@ -115,22 +115,14 @@ qint64 QSocAgent::toolBatchRemainingTokens(bool reserveResults) const
         if (message.value("role", std::string()) == "tool")
             complete.insert(message.value("tool_call_id", std::string()));
     }
-    qint64        reserved    = 0;
+    qint64        pending     = 0;
     const QString placeholder = QStringLiteral(
         "Not executed because the tool batch was interrupted.");
     const auto &assistant = messages.at(*run->toolBatchStart);
     for (const auto &call : assistant.at("tool_calls")) {
         const auto id = call.value("id", std::string());
         if (!complete.contains(id)) {
-            if (reserveResults)
-                reserved = std::min(
-                    qint64(std::max(0, effectiveContextTokens())),
-                    reserved
-                        + std::max(
-                            qint64(0),
-                            toolResultTokensLimit
-                                - QSocRequestUsage::estimateText(
-                                    placeholder, run->requestSnapshot.counter)));
+            ++pending;
             wire.push_back(
                 {{"role", "tool"}, {"tool_call_id", id}, {"content", placeholder.toStdString()}});
         }
@@ -142,7 +134,16 @@ qint64 QSocAgent::toolBatchRemainingTokens(bool reserveResults) const
         = QSocRequestUsage::estimateHistory(run->toolBatchAttachments, snapshot.counter);
     qint64 remaining = std::max(qint64(0), qint64(effectiveContextTokens()) - used);
     remaining        = std::max(qint64(0), remaining - images);
-    return std::max(qint64(0), remaining - reserved - 256);
+    remaining        = std::max(qint64(0), remaining - 256);
+    if (reserveResults) {
+        const auto extra = toolResultTokensLimit
+                           - QSocRequestUsage::estimateText(placeholder, snapshot.counter);
+        return std::max(qint64(0), remaining - pending * extra);
+    }
+    /* Share space across pending results. A short reply can use less than the admission floor. */
+    if (pending > 1 && remaining > minToolResultTokens)
+        return std::max(minToolResultTokens, remaining / pending);
+    return remaining;
 }
 
 json QSocAgent::saveFigures(QList<AttachmentSpec> *attachments) const
@@ -369,16 +370,16 @@ void QSocAgent::appendBoundedToolMessage(
     if (!bounded.refs.empty())
         message["_qsoc_artifact_refs"] = std::move(bounded.refs);
     messages.push_back(std::move(message));
-    if (run && run->toolBatchStart && budget < 256) {
-        lastStopNotice_ = QStringLiteral(
-            "Tool batch stopped: results exhausted the remaining context.");
-        requestStop(StopMode::Hard);
-    }
+    if (run && run->toolBatchStart && budget < minToolResultTokens)
+        stopForToolResultBudget();
 }
 
 void QSocAgent::stopForToolResultBudget()
 {
-    lastStopNotice_ = QStringLiteral(
-        "Tool batch stopped: the remaining context cannot hold a result.");
+    if (!activeRun_)
+        return;
+    activeRun_->stopError = QStringLiteral(
+        "Tool batch stopped. The next result would not fit in the context. "
+        "Check which tools finished and continue in this session with smaller outputs.");
     requestStop(StopMode::Hard);
 }

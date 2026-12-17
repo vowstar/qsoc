@@ -117,8 +117,11 @@ qsoc agent -q "List all modules in the project"
 qsoc agent -q "Import cpu.v and add AXI bus interface"
 ```
 
+If another tool result cannot fit in the context, qsoc stops the query,
+reports the reason and exits with status 1.
+
 Ctrl-C cancels an in-flight query with or without streaming. One press prints
-`(interrupted)` and exits with status 0; a second press within two seconds
+`(interrupted)` and exits with status 0. A second press within two seconds
 exits immediately with status 130. `--no-stream` still sends a synchronous
 request and does not add terminal control sequences to its output.
 
@@ -1284,11 +1287,13 @@ or sibling artifacts. Deleting the parent's records leaves those copies
 readable. These permissions govern application tools, not arbitrary shell
 access by the same operating-system user.
 
-Each tool batch reserves a result for every call ID before executing tools.
-Result bodies use at most 4096 estimated tokens and must fit the remaining
-input window. The agent stops when another result cannot fit. Unexecuted
-calls receive an explicit result. Completed side effects are never replayed
-automatically after a capture failure.
+When a batch contains several calls, qsoc shares the remaining context
+among pending text results. Each result can use up to 4096 estimated
+tokens. A short result leaves more room for later calls.
+
+If another result cannot fit, qsoc stops the batch and marks unexecuted
+calls as skipped. Continue in the same session and ask for smaller outputs.
+Check which operations finished before retrying any that change state.
 
 == Context Compaction
 <agent-context-compaction>

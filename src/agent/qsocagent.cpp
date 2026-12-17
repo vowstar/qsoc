@@ -562,10 +562,15 @@ QSocAgent::CheckpointAction QSocAgent::checkpointRun(const ActiveRunPtr &run)
         break;
     }
 
+    const auto outcome = run->stopError.isEmpty() ? RunOutcome::Aborted : RunOutcome::Error;
     if (run->mode == RunMode::Streaming) {
-        finishStreamRun(run, RunOutcome::Aborted, streamFinalContent);
+        finishStreamRun(
+            run, outcome, outcome == RunOutcome::Error ? run->stopError : streamFinalContent);
     } else {
-        finishSynchronousRun(run, RunOutcome::Aborted);
+        const QPointer<QSocAgent> owner(this);
+        finishSynchronousRun(run, outcome);
+        if (owner && outcome == RunOutcome::Error)
+            emit owner->runError(run->stopError);
     }
     return CheckpointAction::Terminal;
 }
@@ -2141,10 +2146,8 @@ bool QSocAgent::handleToolCalls(const json &toolCalls, const ActiveRunPtr &run)
             return false;
         }
 
-        if (!run->deferredToolResult && owner->toolResultBudgetTokens() < 256) {
-            owner->lastStopNotice_ = QStringLiteral(
-                "Tool batch stopped: the remaining context cannot hold another result.");
-            owner->requestStop(StopMode::Hard);
+        if (!run->deferredToolResult && owner->toolResultBudgetTokens() < minToolResultTokens) {
+            owner->stopForToolResultBudget();
             finishBatch();
             return false;
         }

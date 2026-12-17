@@ -149,6 +149,21 @@ private slots:
         QCOMPARE(fixture.requests(), 3);
     }
 
+    void toolBudgetStopsAQuery_data() { aQueryIsNotCappedByDefault_data(); }
+
+    void toolBudgetStopsAQuery()
+    {
+        QFETCH(bool, streaming);
+        Fixture fixture(1);
+        QVERIFY(fixture.ready());
+        QStringList args{"-q", "work", "--max-tokens", "2048"};
+        if (!streaming)
+            args << QStringLiteral("--no-stream");
+        const Run run = fixture.agent(args);
+        QVERIFY2(run.exitCode == 1, run.output.right(4096).constData());
+        QVERIFY2(run.output.contains("Tool batch stopped"), run.output.right(4096).constData());
+    }
+
     void maxTurnsIsRejectedOutsideAQuery_data()
     {
         QTest::addColumn<QStringList>("args");

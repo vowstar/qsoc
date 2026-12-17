@@ -64,11 +64,11 @@ QString QSocToolOutputRead::execute(const json &arguments)
     };
     QString      result = encoded();
     const qint64 budget = agent->toolResultBudgetTokens();
-    /* JSON escaping can inflate the text, so shrink by the measured excess. */
+    /* JSON escaping can cost more than the entire unescaped text. */
     qint64 textBudget = agent->estimateTokens(page->text);
     for (qint64 used = agent->estimateTokens(result); used > budget && textBudget > 0;
          used        = agent->estimateTokens(result)) {
-        textBudget       = qMin(textBudget - 1, textBudget - (used - budget));
+        textBudget       = qMax(textBudget / 2, textBudget - (used - budget));
         page->text       = agent->truncateTokens(page->text, textBudget);
         const auto end   = page->text.toUtf8().size();
         page->nextOffset = page->offset + end;

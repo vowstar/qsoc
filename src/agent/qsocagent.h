@@ -889,6 +889,7 @@ private:
         RunMode                             mode             = RunMode::Synchronous;
         std::atomic<StopMode>               stop{StopMode::None};
         std::stop_source                    stopSource;
+        QString                             stopError;
         QPointer<QLLMService>               llm;
         QPointer<QSocToolRegistry>          tools;
         QMetaObject::Connection             llmDestroyedConnection;
@@ -1230,9 +1231,10 @@ public:
     static json transcriptForFrontend(const json &history);
 
 private:
-    qint64  toolBatchRemainingTokens(bool reserveResults = false) const;
-    QString queueToolAttachments(const QList<AttachmentSpec> &allAttachments);
-    json    saveFigures(QList<AttachmentSpec> *attachments) const;
+    static constexpr qint64 minToolResultTokens = 256;
+    qint64                  toolBatchRemainingTokens(bool reserveResults = false) const;
+    QString                 queueToolAttachments(const QList<AttachmentSpec> &allAttachments);
+    json                    saveFigures(QList<AttachmentSpec> *attachments) const;
 
     /**
      * @brief Add a tool result message to the conversation history

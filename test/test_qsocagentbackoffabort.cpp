@@ -1717,6 +1717,7 @@ private slots:
         QTest::newRow("streaming") << true << 0;
         QTest::newRow("synchronous") << false << 0;
         QTest::newRow("failed-image") << true << 2;
+        QTest::newRow("escaped-page") << true << 3;
 #ifdef Q_OS_UNIX
         QTest::newRow("bash-full-return") << true << 1;
 #endif
@@ -1748,6 +1749,9 @@ private slots:
             captured   = QStringLiteral("Error: generated failure\n") + tool.value;
             tool.value = captured + attachment.execute({});
             captured   = tool.value;
+        } else if (sourceKind == 3) {
+            tool.value.prepend(QStringLiteral("\033[0m").repeated(8192));
+            captured = tool.value;
         }
         QSocToolOutputRead reader(nullptr);
         QSocToolRegistry   registry;
@@ -2098,29 +2102,50 @@ private slots:
         QCOMPARE(tool.executeCount(), 0);
     }
 
+    void batchReservesEveryCallBeforeEffects_data()
+    {
+        QTest::addColumn<int>("count");
+        QTest::addColumn<int>("window");
+        QTest::addColumn<bool>("fits");
+        QTest::newRow("no room for results") << 80 << 2048 << false;
+        QTest::newRow("shared previews") << 8 << 16384 << true;
+    }
+
     void batchReservesEveryCallBeforeEffects()
     {
+        QFETCH(int, count);
+        QFETCH(int, window);
+        QFETCH(bool, fits);
         MockServer server;
         QVERIFY(server.listen());
         LargeResultTool  tool;
         QSocToolRegistry registry;
         registry.registerTool(&tool);
-        QStringList calls;
-        for (int index = 0; index < 80; ++index)
-            calls.append(tool.getName());
-        server.enqueueToolCalls(calls);
+        server.enqueueToolCalls(QStringList(count, tool.getName()));
+        server.enqueueStream("done");
         QLLMService service;
         configureService(service, server);
         auto config                 = testConfig();
         config.systemPromptOverride = "Test";
-        config.maxContextTokens     = 2048;
+        config.maxContextTokens     = window;
+        /* Keep the batch in history even with the token estimate's safety margin. */
+        config.compactThreshold     = 2.0;
+        config.pruneThreshold       = 2.0;
         config.reservedOutputTokens = 0;
-        QSocAgent agent(nullptr, &service, &registry, config);
+        QSocAgent  agent(nullptr, &service, &registry, config);
+        QSignalSpy errors(&agent, &QSocAgent::runError);
         agent.runStream("run batch");
         QTRY_VERIFY_WITH_TIMEOUT(!agent.isRunning(), 5000);
-        QCOMPARE(tool.calls, 0);
-        QCOMPARE(server.requestCount(), 1);
+        QCOMPARE(tool.calls, fits ? count : 0);
+        QCOMPARE(server.requestCount(), fits ? 2 : 1);
+        QCOMPARE(errors.count(), fits ? 0 : 1);
         QVERIFY(toolBatchHasExactlyOneResultPerCall(agent.getMessages(), 1));
+        if (fits) {
+            const auto history = agent.getMessages();
+            for (int index = 0; index < count; ++index)
+                QVERIFY(history.at(index + 2).contains("_qsoc_artifact_refs"));
+            QCOMPARE(history.back().at("content"), json("done"));
+        }
     }
     void completedRequestAnchorTracksRulesToolsAndRestore_data()
     {
