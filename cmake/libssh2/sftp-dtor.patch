@@ -1,6 +1,6 @@
 --- a/src/sftp.c
 +++ b/src/sftp.c
-@@ -719,6 +719,39 @@
+@@ -729,6 +729,39 @@
   * SFTP API *
   ********** */
  
@@ -40,7 +40,7 @@
  LIBSSH2_CHANNEL_CLOSE_FUNC(sftp_dtor);
  
  /*
-@@ -727,9 +760,13 @@
+@@ -737,9 +770,13 @@
  LIBSSH2_CHANNEL_CLOSE_FUNC(sftp_dtor)
  {
      LIBSSH2_SFTP *sftp = (LIBSSH2_SFTP *)(*channel_abstract);
@@ -54,7 +54,7 @@
  
      /* Free the partial packet storage for sftp_packet_read */
      if(sftp->partial_packet)
-@@ -1088,8 +1125,7 @@
+@@ -1098,8 +1135,7 @@
  
      sftp_packet_flush(sftp);
  
@@ -64,7 +64,7 @@
  
      rc = ssh2_channel_free(sftp->channel);
  
-@@ -2627,24 +2663,8 @@
+@@ -2643,24 +2679,8 @@
          }
      }
  

@@ -10,7 +10,7 @@ import sys
 
 source, patch, destination = map(pathlib.Path, sys.argv[1:])
 original = source.read_bytes().replace(b"\r\n", b"\n")
-if hashlib.sha256(original).hexdigest() != "409c60734784b5ead795a813ce43c24a2b2440ebb5a7496554bd958bca441ba6":
+if hashlib.sha256(original).hexdigest() != "11dd776e691b9d55798a867f748a46f3effcbeb33714d829cd91e9c9bf75bed5":
     sys.exit("libssh2 SFTP source changed: review its ownership fix")
 lines = original.decode().splitlines(keepends=True)
 output = []
@@ -38,7 +38,7 @@ for line in patch.read_text().splitlines(keepends=True):
         sys.exit("Invalid SFTP patch line")
 output.extend(lines[position:])
 result = "".join(output).encode()
-if hashlib.sha256(result).hexdigest() != "f2ce73969332c27cb1da696ac7e9c9f89be63875a8a7ad4344a592a7aec7ff82":
+if hashlib.sha256(result).hexdigest() != "079fac2e87f03748ce36546499ebd9b339e3ddb89a0fa0aaa2d8dbd86fddad94":
     sys.exit("SFTP ownership fix digest mismatch")
 destination.parent.mkdir(parents=True, exist_ok=True)
 if not destination.exists() or destination.read_bytes() != result:
