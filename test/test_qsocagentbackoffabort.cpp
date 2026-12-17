@@ -190,24 +190,13 @@ public:
         responses_.enqueue({200, QByteArrayLiteral("text/event-stream"), std::move(body)});
     }
 
-    void enqueueRawToolStream(const json &calls)
-    {
-        const json chunk = {
-            {"choices",
-             json::array({{{"delta", {{"tool_calls", calls}}}, {"finish_reason", "tool_calls"}}})}};
-        responses_.enqueue(
-            {200,
-             QByteArrayLiteral("text/event-stream"),
-             QByteArrayLiteral("data: ") + QByteArray::fromStdString(chunk.dump())
-                 + QByteArrayLiteral("\n\ndata: [DONE]\n\n")});
-    }
-
     void enqueueToolCompletion(const QStringList &names)
     {
         enqueueRawToolCompletion(buildToolCalls(names));
     }
 
-    void enqueueRawToolCompletion(const json &calls, const json &extra = json::object())
+    void enqueueRawToolCompletion(
+        const json &calls, const json &extra = json::object(), const QString &finish = {})
     {
         json response = {
             {"choices",
@@ -216,6 +205,8 @@ public:
                     {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", calls}}}}})},
         };
         response["choices"][0]["message"].update(extra);
+        if (!finish.isEmpty())
+            response["choices"][0]["finish_reason"] = finish.toStdString();
         responses_.enqueue(
             {200,
              QByteArrayLiteral("application/json"),
@@ -2049,7 +2040,10 @@ private slots:
                  {QStringLiteral("count"),
                   QStringLiteral("arguments"),
                   QStringLiteral("duplicate"),
-                  QStringLiteral("syntax")}) {
+                  QStringLiteral("syntax"),
+                  QStringLiteral("length"),
+                  QStringLiteral("content_filter"),
+                  QStringLiteral("truncated-json")}) {
                 const QByteArray row = (fault + (streaming ? "-stream" : "-sync")).toUtf8();
                 QTest::newRow(row.constData()) << streaming << fault;
             }
@@ -2070,12 +2064,17 @@ private slots:
             calls[1]["function"]["arguments"] = json({{"data", std::string(80, 'x')}}).dump();
         else if (fault == "duplicate")
             calls[1]["id"] = calls[0]["id"];
-        else if (fault == "syntax")
+        else if (fault == "syntax" || fault == "truncated-json")
             calls[1]["function"]["arguments"] = "{";
+        QString finish = QStringLiteral("tool_calls");
+        if (fault == "length" || fault == "truncated-json")
+            finish = QStringLiteral("length");
+        else if (fault == "content_filter")
+            finish = fault;
         if (streaming)
-            server.enqueueRawToolStream(calls);
+            server.enqueueDeltas({{{"tool_calls", calls}}}, finish, true);
         else
-            server.enqueueRawToolCompletion(calls);
+            server.enqueueRawToolCompletion(calls, json::object(), finish);
         QLLMService service;
         configureService(service, server);
         auto endpoint                            = service.getCurrentModelConfig();
@@ -2084,7 +2083,8 @@ private slots:
         service.setModel(endpoint);
         auto config       = testConfig();
         config.maxRetries = 0;
-        QSocAgent agent(nullptr, &service, &registry, config);
+        QSocAgent  agent(nullptr, &service, &registry, config);
+        QSignalSpy errors(&agent, &QSocAgent::runError);
         if (streaming) {
             agent.runStream(QStringLiteral("run batch"));
             QTRY_VERIFY_WITH_TIMEOUT(!agent.isRunning(), 5000);
@@ -2093,6 +2093,11 @@ private slots:
         }
         QCOMPARE(tool.executeCount(), 0);
         QCOMPARE(server.requestCount(), 1);
+        QCOMPARE(errors.count(), 1);
+        if (finish == "length")
+            QVERIFY(errors.first().first().toString().contains("truncated at its token limit"));
+        if (finish == "content_filter")
+            QVERIFY(errors.first().first().toString().contains("filtered"));
         for (const auto &message : agent.getMessages()) {
             QVERIFY(!message.contains("tool_calls"));
             QVERIFY(message.value("role", std::string()) != "tool");

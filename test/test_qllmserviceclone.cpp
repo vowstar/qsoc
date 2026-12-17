@@ -2419,10 +2419,11 @@ private slots:
             QStringLiteral("Invalid tool call from LLM"));
 
         add("content-valid", assistantResponse({{"content", "ready"}}), true);
-        add("tool-call-valid",
-            assistantResponse(
-                {{"content", nullptr}, {"tool_calls", json::array({assistantToolCall()})}}),
-            true);
+        json validCall = assistantResponse(
+            {{"content", nullptr}, {"tool_calls", json::array({assistantToolCall()})}});
+        add("tool-call-valid", validCall, true);
+        validCall["choices"][0]["finish_reason"] = nullptr;
+        add("tool-call-null-finish", validCall, true);
     }
 
     void testAssistantMessageValidation()

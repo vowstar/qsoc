@@ -399,6 +399,18 @@ QString httpBillingNotice(QNetworkReply *reply, const QByteArray &body)
     return billingNotice(payload.contains("error") ? payload.at("error") : payload, status);
 }
 
+QString finishReasonError(const json &choice)
+{
+    const auto reason = choice.find("finish_reason");
+    if (reason == choice.end())
+        return {};
+    if (*reason == "length")
+        return QStringLiteral("LLM response truncated at its token limit");
+    if (*reason == "content_filter")
+        return QStringLiteral("LLM response was filtered");
+    return {};
+}
+
 QString validateStreamChunk(const json &chunk)
 {
     if (!chunk.is_object()) {
@@ -1926,13 +1938,9 @@ void QLLMService::consumeStream(const QPointer<QLLMService> &owner, const Stream
         failStream(owner, state, validationError);
         return;
     }
-    const auto finish = response["choices"][0].value("finish_reason", std::string());
-    if (finish == "length") {
-        failStream(owner, state, QStringLiteral("LLM response truncated at its token limit"));
-        return;
-    }
-    if (finish == "content_filter") {
-        failStream(owner, state, QStringLiteral("LLM response was filtered"));
+    const auto finishError = finishReasonError(response["choices"].front());
+    if (!finishError.isEmpty()) {
+        failStream(owner, state, finishError);
         return;
     }
     if (detectReasoningLoop(state, {})) {
@@ -2645,6 +2653,11 @@ bool QLLMService::extractAssistantMessage(
     if (toolCalls != assistant->end() && !toolCalls->is_null()) {
         if (!toolCalls->is_array()) {
             return fail(QStringLiteral("Invalid tool call from LLM"));
+        }
+        if (!toolCalls->empty()) {
+            const auto error = finishReasonError(choices->front());
+            if (!error.isEmpty())
+                return fail(error);
         }
         if (toolCalls->size() > static_cast<std::size_t>(limits.maxToolCalls)) {
             return fail(QStringLiteral("LLM tool call count limit exceeded"));

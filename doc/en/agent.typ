@@ -1287,6 +1287,8 @@ or sibling artifacts. Deleting the parent's records leaves those copies
 readable. These permissions govern application tools, not arbitrary shell
 access by the same operating-system user.
 
+If the provider marks a response as truncated or filtered, qsoc skips all tool calls in that response. This also applies with `--no-stream`.
+
 When a batch contains several calls, qsoc shares the remaining context
 among pending text results. Each result can use up to 4096 estimated
 tokens. A short result leaves more room for later calls.
