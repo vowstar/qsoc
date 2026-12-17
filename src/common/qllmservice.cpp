@@ -1362,10 +1362,12 @@ LLMResponse QLLMService::parseResponse(
         /* Parse OpenAI Chat Completions format */
         if (jsonResponse.contains("choices") && jsonResponse["choices"].is_array()
             && !jsonResponse["choices"].empty()) {
-            const json &choice     = jsonResponse["choices"][0];
-            const bool  hasContent = choice.is_object() && choice.contains("message")
-                                     && choice["message"].is_object()
-                                     && choice["message"].contains("content");
+            const json &choice = jsonResponse["choices"][0];
+            if (const auto error = finishReasonError(choice); !error.isEmpty())
+                return {false, {}, {}, error};
+            const bool hasContent = choice.is_object() && choice.contains("message")
+                                    && choice["message"].is_object()
+                                    && choice["message"].contains("content");
             if (hasContent && choice["message"]["content"].is_string()) {
                 response.content = QString::fromStdString(
                     choice["message"]["content"].get<std::string>());
@@ -1938,11 +1940,6 @@ void QLLMService::consumeStream(const QPointer<QLLMService> &owner, const Stream
     QString    validationError;
     if (!extractAssistantMessage(response, nullptr, &validationError, state->limits)) {
         failStream(owner, state, validationError);
-        return;
-    }
-    const auto finishError = finishReasonError(response["choices"].front());
-    if (!finishError.isEmpty()) {
-        failStream(owner, state, finishError);
         return;
     }
     if (detectReasoningLoop(state, {})) {
@@ -2640,6 +2637,8 @@ bool QLLMService::extractAssistantMessage(
         || !choices->front().is_object()) {
         return fail(QStringLiteral("Invalid response from LLM"));
     }
+    if (const auto error = finishReasonError(choices->front()); !error.isEmpty())
+        return fail(error);
     const auto assistant = choices->front().find("message");
     if (assistant == choices->front().end() || !assistant->is_object()) {
         return fail(QStringLiteral("Invalid response from LLM"));
@@ -2655,11 +2654,6 @@ bool QLLMService::extractAssistantMessage(
     if (toolCalls != assistant->end() && !toolCalls->is_null()) {
         if (!toolCalls->is_array()) {
             return fail(QStringLiteral("Invalid tool call from LLM"));
-        }
-        if (!toolCalls->empty()) {
-            const auto error = finishReasonError(choices->front());
-            if (!error.isEmpty())
-                return fail(error);
         }
         if (toolCalls->size() > static_cast<std::size_t>(limits.maxToolCalls)) {
             return fail(QStringLiteral("LLM tool call count limit exceeded"));
@@ -2844,7 +2838,10 @@ json QLLMService::sendChatCompletionTo(
                     observation->finish(QLLMDiagnostics::Outcome::Cancelled);
                 return {{"error", "Request cancelled"}};
             }
-            json       error = {{"error", validationError.toStdString()}};
+            json                     error = {{"error", validationError.toStdString()}};
+            const json::json_pointer finish("/choices/0/finish_reason");
+            if (response.contains(finish) && response.at(finish).is_string())
+                error["finish_reason"] = response.at(finish);
             const auto usage = response.find("usage");
             if (usage != response.end() && usage->is_object()) {
                 error["usage"] = *usage;

@@ -927,7 +927,7 @@ std::optional<json> QSocAgent::summarizeHistory(
                                          && !choices->empty() && choices->front().is_object()
                                          && choices->front().contains("finish_reason")
                                          && !choices->front()["finish_reason"].is_null();
-            if (!hasFinishReason) {
+            if (!hasFinishReason && !response.contains("finish_reason")) {
                 ++summaryMissingFinishReasons_;
             }
             if (stopped()) {

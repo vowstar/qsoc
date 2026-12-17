@@ -460,6 +460,43 @@ class Test : public QObject
     Q_OBJECT
 
 private slots:
+    void incompleteText_data()
+    {
+        QTest::addColumn<QString>("reason");
+        QTest::newRow("length") << QStringLiteral("length");
+        QTest::newRow("filtered") << QStringLiteral("content_filter");
+    }
+
+    void incompleteText()
+    {
+        QFETCH(QString, reason);
+        MockHttpServer server;
+        QVERIFY(server.listen());
+        json reply                           = assistantResponse({{"content", "partial draft"}});
+        reply["choices"][0]["finish_reason"] = reason.toStdString();
+        const MockResponse partial{QByteArrayLiteral("application/json"), encodedJson(reply)};
+        QLLMService        service;
+        service.setModel(endpointFor(server));
+        for (bool chat : {false, true}) {
+            server.enqueue(partial);
+            const auto result = sendSyncRequest(&service, chat);
+            QVERIFY(result.content.isEmpty());
+            QVERIFY(result.error.contains(reason == "length" ? "truncated" : "filtered"));
+        }
+
+        server.enqueue(partial);
+        QSocToolRegistry registry;
+        QSocAgentConfig  config;
+        config.autoLoadMemory = false;
+        QSocAgent  agent(nullptr, &service, &registry, config);
+        QSignalSpy errors(&agent, &QSocAgent::runError);
+        agent.run(QStringLiteral("First"));
+        QCOMPARE(errors.count(), 1);
+        QVERIFY(agent.getMessages().dump().find("partial draft") == std::string::npos);
+        server.enqueue(jsonResponse(QStringLiteral("Done")));
+        QCOMPARE(agent.run(QStringLiteral("Continue")), QStringLiteral("Done"));
+    }
+
     void responseBytesAreBounded_data()
     {
         QTest::addColumn<int>("kind");
