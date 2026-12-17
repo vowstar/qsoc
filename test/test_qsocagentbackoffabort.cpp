@@ -1516,6 +1516,9 @@ private slots:
         QCOMPARE(failed.size(), 1);
         QCOMPARE(completed.size(), 0);
         QCOMPARE(failed.first().first().toString(), result);
+        QVERIFY(result.startsWith("Error: "));
+        for (const auto &message : agent.getMessages())
+            QVERIFY(message.value("role", "") != "assistant");
         QVERIFY(!agent.isRunning());
         QCOMPARE(server.requestCount(), invalidProxy ? 0 : 1);
         if (invalidProxy)
@@ -2106,6 +2109,9 @@ private slots:
         }
         server.enqueueCompletion(QStringLiteral("recovered"));
         QCOMPARE(agent.run(QStringLiteral("continue")), QStringLiteral("recovered"));
+        const auto retry = json::parse(server.requestBody(1).toStdString());
+        for (const auto &message : retry.at("messages"))
+            QVERIFY(message.value("role", "") != "assistant");
         QCOMPARE(tool.executeCount(), 0);
     }
 

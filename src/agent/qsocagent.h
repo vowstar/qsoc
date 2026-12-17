@@ -1159,9 +1159,9 @@ private:
 
     /**
      * @brief Process a single iteration of the agent loop
-     * @return true if the agent completed (no more tool calls), false otherwise
+     * @param finalText Reply on completion or diagnostic on error
      */
-    IterationResult processIteration(const ActiveRunPtr &run);
+    IterationResult processIteration(const ActiveRunPtr &run, QString &finalText);
 
     /**
      * @brief Handle tool calls from the LLM response

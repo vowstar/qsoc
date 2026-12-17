@@ -934,7 +934,8 @@ QString QSocAgent::run(const QString &userQuery)
 
         /* Process one iteration */
         iteration++;
-        const IterationResult result = owner->processIteration(run);
+        QString               finalText;
+        const IterationResult result = owner->processIteration(run, finalText);
         if (owner.isNull()) {
             return QStringLiteral("[Agent aborted]");
         }
@@ -973,18 +974,6 @@ QString QSocAgent::run(const QString &userQuery)
         }
 
         if (result == IterationResult::Complete || result == IterationResult::Error) {
-            QString finalText;
-            if (!owner->messages.empty()) {
-                auto lastMessage = owner->messages.back();
-                if (lastMessage["role"] == "assistant" && lastMessage.contains("content")
-                    && lastMessage["content"].is_string()) {
-                    finalText = QString::fromStdString(lastMessage["content"].get<std::string>());
-                } else {
-                    finalText = QStringLiteral("[Agent completed without final message]");
-                }
-            } else {
-                finalText = QStringLiteral("[Agent completed without final message]");
-            }
             if (result == IterationResult::Error) {
                 owner->finishSynchronousRun(run, RunOutcome::Error);
                 if (owner)
@@ -1911,10 +1900,11 @@ void QSocAgent::handleStreamComplete(const json &response)
     finishStreamRun(run, RunOutcome::Complete, content);
 }
 
-QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run)
+QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run, QString &finalText)
 {
     if (!isCurrentRun(run) || run->llm.isNull() || run->tools.isNull()) {
         QSocConsole::warn() << "LLM service or tool registry not configured";
+        finalText = QStringLiteral("[Agent completed without final message]");
         return IterationResult::Complete;
     }
     const QPointer<QSocAgent> owner(this);
@@ -1992,17 +1982,10 @@ QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run)
     }
 
     /* Check for errors */
-    if (response.contains("error")) {
-        QString errorMsg = QString::fromStdString(response["error"].get<std::string>());
+    if (const auto error = response.find("error"); error != response.end() && error->is_string()) {
+        const QString errorMsg = QString::fromStdString(error->get<std::string>());
         QSocConsole::warn() << "LLM error:" << errorMsg;
-        addMessage("assistant", QString("Error: %1").arg(errorMsg));
-        return IterationResult::Error;
-    }
-
-    /* Extract assistant message */
-    if (!response.contains("choices") || response["choices"].empty()) {
-        QSocConsole::warn() << "Invalid LLM response: no choices";
-        addMessage("assistant", "Error: Invalid response from LLM");
+        finalText = QStringLiteral("Error: %1").arg(errorMsg);
         return IterationResult::Error;
     }
 
@@ -2050,10 +2033,10 @@ QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run)
 
     /* Regular response without tool calls */
     if (message.contains("content") && message["content"].is_string()) {
-        QString content = QString::fromStdString(message["content"].get<std::string>());
+        finalText = QString::fromStdString(message["content"].get<std::string>());
 
         if (agentConfig.verbose) {
-            emit verboseOutput(QString("[Assistant]: %1").arg(content));
+            emit verboseOutput(QString("[Assistant]: %1").arg(finalText));
             action = checkpoint();
             if (action == CheckpointAction::Restart) {
                 return IterationResult::Continue;

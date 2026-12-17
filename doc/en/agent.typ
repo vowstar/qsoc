@@ -1288,10 +1288,10 @@ or sibling artifacts. Deleting the parent's records leaves those copies
 readable. These permissions govern application tools, not arbitrary shell
 access by the same operating-system user.
 
-If the provider marks a response as truncated or filtered, qsoc reports
-an error, skips its tool calls and keeps partial text out of the conversation
-history, including with `--no-stream`. At the output limit, ask for one
-small step at a time in the same session.
+qsoc reports model request errors without adding them to the conversation
+history, including with `--no-stream`. If the provider marks a response as
+truncated or filtered, qsoc discards partial text and skips its tool calls.
+At the output limit, ask for one small step at a time in the same session.
 
 When a batch contains several calls, qsoc shares the remaining context
 among pending text results. Each result can use up to 4096 estimated
