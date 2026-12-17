@@ -496,6 +496,13 @@ private slots:
         QVERIFY(result501.contains("[truncated"));
         QVERIFY(result501.contains("offset=500"));
 
+        json          page    = {{"file_path", plus1.toStdString()}, {"offset", 1}, {"limit", 18}};
+        const QString limited = readTool.execute(page);
+        QCOMPARE(limited.count("line\n"), 18);
+        QVERIFY(limited.contains("offset=19"));
+        page["max_lines"] = 2;
+        QCOMPARE(readTool.execute(page).count("line\n"), 2);
+
         /* Without trailing newline: 500 lines exactly should still NOT mark. */
         QString noTrail = tempDir.path() + "/no_trail.txt";
         QFile   f3(noTrail);

@@ -30,7 +30,7 @@ using json = nlohmann::json;
 /** @brief Most bytes one read_file call keeps: an image, or a text window. */
 constexpr qsizetype kReadBytesLimit = 16 * 1024 * 1024;
 
-/** @brief Lines read_file returns when the call names no `max_lines`. */
+/** @brief Default line count for read_file. */
 constexpr int kDefaultMaxLines = 500;
 
 /** @brief Entries list_files returns when the call names no `limit`. */

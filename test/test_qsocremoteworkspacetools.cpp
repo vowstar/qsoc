@@ -327,6 +327,7 @@ void Test::readFilePagesALargeLogWithoutReturningItAll()
     QVERIFY(window.contains(QStringLiteral("line 1001x")));
     QVERIFY(!window.contains(QStringLiteral("line 1002x")));
     QVERIFY2(window.contains(QStringLiteral("offset=1002")), qPrintable(window));
+    QCOMPARE(readRemote({{"file_path", "big.log"}, {"offset", 1000}, {"limit", 2}}), window);
     const QByteArray oldText = "line 1000" + QByteArray(50, 'x');
     QVERIFY(call(
                 "edit_file",

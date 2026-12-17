@@ -350,9 +350,10 @@ QString partialRead(const QString &path)
 
 ReadWindow readWindow(const json &arguments)
 {
+    const char *lineKey = arguments.contains("max_lines") ? "max_lines" : "limit";
     return {
         .offset      = intArg(arguments, "offset", 0, 0),
-        .maxLines    = intArg(arguments, "max_lines", kDefaultMaxLines, 1),
+        .maxLines    = intArg(arguments, lineKey, kDefaultMaxLines, 1),
         .displayOnly = arguments.contains("display_only") && arguments["display_only"].is_boolean()
                        && arguments["display_only"].get<bool>(),
     };

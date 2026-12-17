@@ -885,6 +885,7 @@ on a remote workspace.
     table.hline(),
     [`read_file`],
     [`file_path`; `offset` (first line, default 0); `max_lines` (default 500).
+     If you omit `max_lines`, `read_file` also accepts `limit` as the line count.
      Text past the window ends with a `[truncated: ...]` line naming the next
      offset. Images (PNG, JPG, GIF, WebP) return as image content. One read
      keeps at most 16 MiB: a longer single line or image is refused. On a
