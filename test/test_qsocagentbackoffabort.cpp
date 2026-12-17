@@ -2094,10 +2094,12 @@ private slots:
         QCOMPARE(tool.executeCount(), 0);
         QCOMPARE(server.requestCount(), 1);
         QCOMPARE(errors.count(), 1);
+        const auto error = errors.first().first().toString();
+        QCOMPARE(error.contains("Continue in this session"), finish == "length");
         if (finish == "length")
-            QVERIFY(errors.first().first().toString().contains("truncated at its token limit"));
+            QVERIFY(error.contains("truncated at its token limit"));
         if (finish == "content_filter")
-            QVERIFY(errors.first().first().toString().contains("filtered"));
+            QVERIFY(error.contains("filtered"));
         for (const auto &message : agent.getMessages()) {
             QVERIFY(!message.contains("tool_calls"));
             QVERIFY(message.value("role", std::string()) != "tool");

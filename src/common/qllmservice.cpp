@@ -405,7 +405,9 @@ QString finishReasonError(const json &choice)
     if (reason == choice.end())
         return {};
     if (*reason == "length")
-        return QStringLiteral("LLM response truncated at its token limit");
+        return QStringLiteral(
+            "LLM response truncated at its token limit. "
+            "Continue in this session and ask for smaller steps.");
     if (*reason == "content_filter")
         return QStringLiteral("LLM response was filtered");
     return {};
