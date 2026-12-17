@@ -2107,6 +2107,54 @@ private slots:
         QCOMPARE(tool.executeCount(), 0);
     }
 
+    void forkInheritsOnlyCompletedBatches_data()
+    {
+        QTest::addColumn<bool>("stream");
+        QTest::newRow("stream") << true;
+        QTest::newRow("sync") << false;
+    }
+
+    void forkInheritsOnlyCompletedBatches()
+    {
+        QFETCH(bool, stream);
+        MockServer server;
+        QVERIFY(server.listen());
+        SideEffectTool   tool;
+        QSocToolRegistry registry;
+        registry.registerTool(&tool);
+        const QStringList pair{tool.getName(), tool.getName()};
+        if (stream) {
+            server.enqueueToolCall(tool.getName());
+            server.enqueueToolCalls(pair);
+            server.enqueueStream("done");
+        } else {
+            server.enqueueToolCompletion({tool.getName()});
+            server.enqueueToolCompletion(pair);
+            server.enqueueCompletion("done");
+        }
+        QLLMService service;
+        configureService(service, server);
+        QSocAgent   agent(nullptr, &service, &registry, testConfig());
+        QList<json> snapshots;
+        connect(&agent, &QSocAgent::toolCallStarted, &agent, [&] {
+            snapshots.append(agent.captureForkSnapshot().messages);
+        });
+        if (stream) {
+            agent.runStream("run");
+            QTRY_VERIFY_WITH_TIMEOUT(!agent.isRunning(), 5000);
+        } else {
+            agent.run("run");
+        }
+        QCOMPARE(tool.executeCount(), 3);
+        QCOMPARE(snapshots.size(), 3);
+        const auto history = agent.getMessages();
+        QVERIFY(toolBatchHasExactlyOneResultPerCall(history, 3));
+        QCOMPARE(snapshots[0], json::array({history[0]}));
+        QCOMPARE(snapshots[1], json(history.begin(), history.begin() + 3));
+        QCOMPARE(snapshots[2], snapshots[1]);
+        QCOMPARE(agent.captureForkSnapshot().messages, history);
+    }
+
     void batchReservesEveryCallBeforeEffects_data()
     {
         QTest::addColumn<int>("count");

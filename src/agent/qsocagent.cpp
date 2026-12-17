@@ -2919,14 +2919,19 @@ void QSocAgent::appendTurnContext(bool turnStart)
 
 QSocAgent::ForkSnapshot QSocAgent::captureForkSnapshot() const
 {
+    const auto end = activeRun_ && activeRun_->toolBatchStart
+                         ? messages.begin() + *activeRun_->toolBatchStart
+                         : messages.end();
+    json       history(messages.begin(), end);
+    auto       refs = artifactReferences(history);
     return {
         buildIdentitySystemPrompt(),
         agentConfig,
-        messages,
+        std::move(history),
         approvedPlan_,
         bindingRevision_,
         toolResultStore_,
-        artifactReferences(messages)};
+        std::move(refs)};
 }
 
 QString QSocAgent::buildSystemPromptWithMemory(bool includeRuntime) const

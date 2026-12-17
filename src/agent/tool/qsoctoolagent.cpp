@@ -453,9 +453,8 @@ json QSocToolAgent::getParametersSchema() const
            {{"type", "string"},
             {"enum", enumValues},
             {"description",
-             "Sub-agent type. Use 'fork' to inherit the parent's full message "
-             "history and continue the existing thread. "
-             "When omitted, fork mode is also assumed."}}},
+             "By default, 'fork' inherits the parent's history before "
+             "the current tool batch."}}},
           {"description",
            {{"type", "string"},
             {"description", "Short 3-7 word label shown in the task overlay row."}}},

@@ -1597,7 +1597,8 @@ sandbox: the shell can still reach any host the user can.
 <agent-subagents-fork>
 
 When `subagent_type` is empty or set to `fork`, the child inherits the
-parent's full message history up to the spawn point. The fork point is
+parent's history through the last complete message or tool batch. The
+batch that launches the child stays with the parent. The fork point is
 marked with the `<!-- qsoc-fork-tag -->` HTML comment so further `agent`
 calls inside the child cannot recurse into another fork from the same
 anchor.
