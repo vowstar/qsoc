@@ -1295,9 +1295,10 @@ void QSocAgent::scheduleStreamRetry(
     }
 }
 
-void QSocAgent::retryStreamWithCorrection(const ActiveRunPtr &run, const QString &error)
+void QSocAgent::retryStreamWithCorrection(
+    const ActiveRunPtr &run, const QString &error, bool rejectedBatch)
 {
-    if (run->recovery.corrected || run->responseTextSeen) {
+    if (run->recovery.corrected || (run->responseTextSeen && !rejectedBatch)) {
         finishStreamRun(run, RunOutcome::Error, error);
         return;
     }
@@ -1341,6 +1342,10 @@ void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
     if (finishAbort()) {
         return;
     }
+    if (details.kind == QLLMStreamFailure::IncompleteToolCall && owner->agentConfig.maxRetries > 0) {
+        owner->retryStreamWithCorrection(run, error, true);
+        return;
+    }
     if (run->responseTextSeen) {
         owner->finishStreamRun(
             run, RunOutcome::Error, QStringLiteral("Incomplete response: %1").arg(error));
@@ -1351,7 +1356,8 @@ void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
         return;
     }
     if (details.kind == QLLMStreamFailure::ThinkingLoop
-        || details.kind == QLLMStreamFailure::EmptyResponse) {
+        || details.kind == QLLMStreamFailure::EmptyResponse
+        || (details.kind == QLLMStreamFailure::OutputLimit && owner->agentConfig.maxRetries > 0)) {
         owner->retryStreamWithCorrection(run, error);
         return;
     }
@@ -1611,7 +1617,7 @@ void QSocAgent::processStreamIteration()
             return;
         }
 
-        if (countIteration && run->transportRetries == 0) {
+        if (countIteration && run->transportRetries == 0 && !run->recovery.corrected) {
             const int streamCap = owner->agentConfig.maxTurns;
             if (turnCapReached(owner->streamIteration, streamCap)) {
                 owner->finishStreamRun(run, RunOutcome::Error, maxTurnsMessage(streamCap));
@@ -1983,12 +1989,18 @@ QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run, 
 
     /* Check for errors */
     if (const auto error = response.find("error"); error != response.end() && error->is_string()) {
+        if (response.value("incomplete_reply", false) && agentConfig.maxRetries > 0
+            && !run->recovery.corrected) {
+            run->recovery.corrected = true;
+            return IterationResult::RestartPreparation;
+        }
         const QString errorMsg = QString::fromStdString(error->get<std::string>());
         QSocConsole::warn() << "LLM error:" << errorMsg;
         finalText = QStringLiteral("Error: %1").arg(errorMsg);
         return IterationResult::Error;
     }
 
+    run->recovery = {};
     owner->requestUsage_.complete(run->requestGeneration, response.value("usage", json::object()));
     owner->checkServerCount();
     auto message    = QSocMessageAuthority::withoutInternalKeys(response["choices"][0]["message"]);
@@ -4173,8 +4185,9 @@ json QSocAgent::wireMessages(const QString &systemPrompt) const
     if (activeRun_ && activeRun_->recovery.corrected) {
         const auto correction = QStringLiteral(
             "The previous attempt ended without a result. Use the completed tool results. "
-            "Take the next concrete step allowed by the current mode, or give the answer "
-            "if the task is complete.");
+            "Take one smaller step allowed by the current mode. Send at most one tool call "
+            "with complete JSON arguments. Do not repeat completed actions. "
+            "If the task is complete, answer briefly.");
         const auto service = activeRun_->llm;
         if (service && service->getCurrentModelConfig().api == LLMApi::OpenAIResponses)
             wire.push_back({{"role", "developer"}, {"content", wrapSystemReminder(correction)}});

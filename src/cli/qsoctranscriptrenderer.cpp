@@ -264,6 +264,10 @@ void QSocTranscriptRenderer::render(const QSocAgentRuntimeEvent &event)
         answerOpen = true;
         finishTool(event);
         break;
+    case Kind::Retrying:
+        if (streamedContent)
+            closeAnswer();
+        break;
     case Kind::RunComplete:
         if (!streamedContent && !event.text.isEmpty())
             compositor.appendAssistantChunk(event.text);

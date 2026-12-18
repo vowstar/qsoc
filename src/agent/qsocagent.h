@@ -1318,7 +1318,8 @@ private:
     void handleStreamError(const QString &error, QLLMStreamError details);
     void scheduleStreamRetry(
         const ActiveRunPtr &run, const QString &error, int delayMs, int attempt, int maxAttempts);
-    void retryStreamWithCorrection(const ActiveRunPtr &run, const QString &error);
+    void retryStreamWithCorrection(
+        const ActiveRunPtr &run, const QString &error, bool rejectedBatch = false);
 
     /**
      * @brief Handle reasoning chunk from LLM

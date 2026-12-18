@@ -1515,7 +1515,20 @@ private slots:
                      {{"status", "incomplete"},
                       {"incomplete_details", {{"reason", "max_output_tokens"}}}}}},
                    "\n")
-            << QLLMStreamFailure::OutputLimit;
+            << QLLMStreamFailure::IncompleteToolCall;
+        const auto limit
+            = multilineEvent(
+                  {{"type", "message_delta"}, {"delta", {{"stop_reason", "max_tokens"}}}}, "\n")
+              + multilineEvent({{"type", "message_stop"}}, "\n");
+        QTest::newRow("messages-text-limit") << true << limit << QLLMStreamFailure::OutputLimit;
+        const json tool
+            = {{"type", "tool_use"}, {"id", "one"}, {"name", "lookup"}, {"input", json::object()}};
+        QTest::newRow("messages-tool-limit")
+            << true
+            << multilineEvent(
+                   {{"type", "content_block_start"}, {"index", 0}, {"content_block", tool}}, "\n")
+                   + limit
+            << QLLMStreamFailure::IncompleteToolCall;
     }
 
     void interruptedProviderStream()

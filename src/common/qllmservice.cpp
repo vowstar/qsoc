@@ -1963,6 +1963,10 @@ void QLLMService::failStream(
     if (owner.isNull() || !owner->claimTerminal(state, StreamOutcome::Failed)) {
         return;
     }
+    if (state->errorDetails.kind == QLLMStreamFailure::OutputLimit
+        && !state->messageArgumentBytes.isEmpty()) {
+        state->errorDetails.kind = QLLMStreamFailure::IncompleteToolCall;
+    }
     stopStreamReply(owner, state);
     if (!owner.isNull()) {
         emit owner->streamError(capErrorText(error), state->errorDetails);

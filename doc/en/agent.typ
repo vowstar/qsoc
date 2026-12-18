@@ -1291,7 +1291,11 @@ access by the same operating-system user.
 qsoc reports model request errors without adding them to the conversation
 history, including with `--no-stream`. If the provider marks a response as truncated, filtered,
 aborted, or failed, qsoc discards partial text and skips its tool calls.
-At the output limit, ask for one small step at a time in the same session.
+With retries enabled, qsoc asks for one smaller step if tool arguments
+contain unfinished JSON or a reply reaches the output limit before any text
+appears. A rejected tool batch can also retry after introductory text.
+This correction runs once per step and keeps completed tool results.
+If it fails again, continue in the same session with a smaller request.
 
 When a batch contains several calls, qsoc shares the remaining context
 among pending text results. Each result can use up to 4096 estimated

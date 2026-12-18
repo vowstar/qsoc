@@ -423,17 +423,18 @@ bool QSocCliWorker::runAgentClientLoop(
                 handleInteraction(event);
                 return;
             }
+            using Kind = QSocAgentRuntimeEvent::Kind;
             if (singleQuery) {
-                if (event.kind == QSocAgentRuntimeEvent::Kind::ContentChunk
-                    || event.kind == QSocAgentRuntimeEvent::Kind::ReasoningChunk) {
+                if (event.kind == Kind::ContentChunk || event.kind == Kind::ReasoningChunk
+                    || (queryStreamed
+                        && (event.kind == Kind::Retrying || event.kind == Kind::RunComplete))) {
                     queryStreamed = true;
                     renderer.apply(event);
-                } else if (event.kind == QSocAgentRuntimeEvent::Kind::Output) {
+                } else if (event.kind == Kind::Output) {
                     QSocConsole::out() << event.text << Qt::flush;
                 }
                 return;
             }
-            using Kind = QSocAgentRuntimeEvent::Kind;
             if (event.kind == Kind::UserMessage || event.kind == Kind::Status) {
                 activeOperation = event.json.is_object() ? event.json.value("operation", qint64(-1))
                                                          : -1;

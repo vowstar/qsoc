@@ -2148,6 +2148,87 @@ private slots:
         QCOMPARE(tool.executeCount(), 0);
     }
 
+    void shorterReplyKeepsCompletedEffects_data()
+    {
+        QTest::addColumn<bool>("streaming");
+        QTest::addColumn<QString>("finish");
+        for (const bool streaming : {false, true}) {
+            for (const QString &finish : {QStringLiteral("length"), QStringLiteral("tool_calls")}) {
+                const QByteArray row = (finish + (streaming ? "-stream" : "-sync")).toUtf8();
+                QTest::newRow(row.constData()) << streaming << finish;
+            }
+        }
+    }
+
+    void shorterReplyKeepsCompletedEffects()
+    {
+        QFETCH(bool, streaming);
+        QFETCH(QString, finish);
+        MockServer server;
+        QVERIFY(server.listen());
+        SideEffectTool   tool;
+        QSocToolRegistry registry;
+        registry.registerTool(&tool);
+        json calls                        = buildToolCalls({tool.getName(), tool.getName()});
+        calls[1]["function"]["arguments"] = "{\"data\":\"unfinished";
+        if (streaming) {
+            server.enqueueToolCall(tool.getName());
+            server.enqueueDeltas({{{"content", "Preamble"}}, {{"tool_calls", calls}}}, finish, true);
+            server.enqueueStream(QStringLiteral("done"));
+        } else {
+            server.enqueueToolCompletion({tool.getName()});
+            server.enqueueRawToolCompletion(calls, json::object(), finish);
+            server.enqueueCompletion(QStringLiteral("done"));
+        }
+        QLLMService service;
+        configureService(service, server);
+        auto config     = testConfig();
+        config.maxTurns = 2;
+        QSocAgent  agent(nullptr, &service, &registry, config);
+        QSignalSpy errors(&agent, &QSocAgent::runError);
+        if (streaming) {
+            agent.runStream(QStringLiteral("run once"));
+            QTRY_VERIFY_WITH_TIMEOUT(!agent.isRunning(), 5000);
+        } else {
+            QCOMPARE(agent.run(QStringLiteral("run once")), QStringLiteral("done"));
+        }
+        QCOMPARE(errors.count(), 0);
+        QCOMPARE(tool.executeCount(), 1);
+        QCOMPARE(server.requestCount(), 3);
+        const QByteArray retry = server.requestBody(2);
+        QCOMPARE(retry.count("effect recorded"), 1);
+        QCOMPARE(retry.count("one smaller step"), 1);
+        QVERIFY(!retry.contains("unfinished"));
+        QVERIFY(!retry.contains("Preamble"));
+        const auto history = agent.getMessages();
+        QVERIFY(toolBatchHasExactlyOneResultPerCall(history, 1));
+        QVERIFY(history.dump().find("one smaller step") == std::string::npos);
+    }
+
+    void aSecondIncompleteCallStops()
+    {
+        MockServer server;
+        QVERIFY(server.listen());
+        SideEffectTool   tool;
+        QSocToolRegistry registry;
+        registry.registerTool(&tool);
+        json calls                        = buildToolCalls({tool.getName()});
+        calls[0]["function"]["arguments"] = "{";
+        server.enqueueDeltas({{{"tool_calls", calls}}}, QStringLiteral("length"), true);
+        server.enqueueDeltas({{{"tool_calls", calls}}}, QStringLiteral("tool_calls"), true);
+        QLLMService service;
+        configureService(service, server);
+        auto config     = testConfig();
+        config.maxTurns = 4;
+        QSocAgent  agent(nullptr, &service, &registry, config);
+        QSignalSpy errors(&agent, &QSocAgent::runError);
+        agent.runStream(QStringLiteral("check"));
+        QTRY_VERIFY_WITH_TIMEOUT(!agent.isRunning(), 5000);
+        QCOMPARE(errors.count(), 1);
+        QCOMPARE(server.requestCount(), 2);
+        QCOMPARE(tool.executeCount(), 0);
+    }
+
     void forkInheritsOnlyCompletedBatches_data()
     {
         QTest::addColumn<bool>("stream");
