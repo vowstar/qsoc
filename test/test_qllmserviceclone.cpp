@@ -463,13 +463,19 @@ private slots:
     void incompleteText_data()
     {
         QTest::addColumn<QString>("reason");
-        QTest::newRow("length") << QStringLiteral("length");
-        QTest::newRow("filtered") << QStringLiteral("content_filter");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("length") << QStringLiteral("length") << QStringLiteral("truncated");
+        QTest::newRow("filtered") << QStringLiteral("content_filter") << QStringLiteral("filtered");
+        QTest::newRow("resource") << QStringLiteral("insufficient_system_resource")
+                                  << QStringLiteral("resource");
+        QTest::newRow("error") << QStringLiteral("error") << QStringLiteral("error");
+        QTest::newRow("aborted") << QStringLiteral("aborted") << QStringLiteral("aborted");
     }
 
     void incompleteText()
     {
         QFETCH(QString, reason);
+        QFETCH(QString, expected);
         MockHttpServer server;
         QVERIFY(server.listen());
         json reply                           = assistantResponse({{"content", "partial draft"}});
@@ -481,7 +487,7 @@ private slots:
             server.enqueue(partial);
             const auto result = sendSyncRequest(&service, chat);
             QVERIFY(result.content.isEmpty());
-            QVERIFY(result.error.contains(reason == "length" ? "truncated" : "filtered"));
+            QVERIFY2(result.error.contains(expected), qPrintable(result.error));
         }
 
         server.enqueue(partial);
@@ -1444,9 +1450,40 @@ private slots:
         config.autoLoadMemory = false;
         QSocAgent agent(nullptr, &llm, &registry, config);
         QCOMPARE(agent.run(QStringLiteral("First")), QStringLiteral("Done"));
+        json history                                   = agent.getMessages();
+        json old                                       = history.back();
+        old["responses_replay"]["output"][0]["status"] = "incomplete";
+        history.push_back(old);
+        agent.setMessages(history);
         QCOMPARE(agent.run(QStringLiteral("Second")), QStringLiteral("Done"));
         const auto input = server.lastRequest().at("input");
         QVERIFY(std::find(input.begin(), input.end(), item) != input.end());
+        const json text = {{"role", "assistant"}, {"content", "Done"}};
+        QVERIFY(std::find(input.begin(), input.end(), text) != input.end());
+        const auto &partial = old["responses_replay"]["output"][0];
+        QVERIFY(std::find(input.begin(), input.end(), partial) == input.end());
+    }
+
+    void responsesIncompleteAssistantMessage()
+    {
+        MockHttpServer server;
+        QVERIFY(server.listen());
+        auto endpoint = endpointFor(server);
+        endpoint.api  = LLMApi::OpenAIResponses;
+        QLLMService llm;
+        llm.setModel(endpoint);
+        const json item
+            = {{"type", "message"},
+               {"role", "assistant"},
+               {"status", "incomplete"},
+               {"content", json::array({{{"type", "output_text"}, {"text", "partial draft"}}})}};
+        const json reply = {{"status", "completed"}, {"output", json::array({item})}};
+        server.enqueue({QByteArrayLiteral("application/json"), encodedJson(reply)});
+        const auto result = sendSyncRequest(&llm, false);
+        QVERIFY(result.content.isEmpty());
+        QVERIFY2(
+            result.error.contains(QStringLiteral("incomplete"), Qt::CaseInsensitive),
+            qPrintable(result.error));
     }
 
     void interruptedProviderStream_data()

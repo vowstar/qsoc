@@ -499,10 +499,10 @@ StreamDecoder::Status StreamDecoder::feed(const json &event, Delta *delta, QStri
         return Status::More;
     }
     if (type == "message_delta") {
-        const json change = event.value("delta", json::object());
-        if (change.is_object() && change.contains("stop_reason")
-            && change["stop_reason"].is_string()) {
-            stopReason_ = change["stop_reason"].get<std::string>();
+        const auto reason   = stringField(event.value("delta", json::object()), "stop_reason");
+        const auto previous = toFinishReason(stopReason_);
+        if (!reason.empty() && previous != "length" && previous != "content_filter") {
+            stopReason_ = reason;
         }
         const json usage = event.value("usage", json());
         if (usage.is_object()) {

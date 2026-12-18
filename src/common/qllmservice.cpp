@@ -410,6 +410,9 @@ QString finishReasonError(const json &choice)
             "Continue in this session and ask for smaller steps.");
     if (*reason == "content_filter")
         return QStringLiteral("LLM response was filtered");
+    if (*reason == "insufficient_system_resource" || *reason == "error" || *reason == "aborted")
+        return QStringLiteral("LLM response failed: %1")
+            .arg(QString::fromStdString(reason->get<std::string>()));
     return {};
 }
 
@@ -2234,7 +2237,11 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
         return ParseResult::NeedMore;
     }
 
-    const json &choice     = chunk["choices"].front();
+    const json &choice = chunk["choices"].front();
+    if (const auto error = finishReasonError(choice); !error.isEmpty()) {
+        state->terminalError = error;
+        return ParseResult::ProviderError;
+    }
     const json  emptyDelta = json::object();
     const json &delta = choice.contains("delta") && choice["delta"].is_object() ? choice["delta"]
                                                                                 : emptyDelta;
@@ -2648,6 +2655,9 @@ bool QLLMService::extractAssistantMessage(
     if (content != assistant->end() && !content->is_null() && !content->is_string()) {
         return fail(QStringLiteral("Invalid response from LLM"));
     }
+    const auto role = assistant->find("role");
+    if (role != assistant->end() && !role->is_null() && *role != "assistant")
+        return fail(QStringLiteral("Invalid response from LLM"));
 
     bool       hasToolCalls = false;
     const auto toolCalls    = assistant->find("tool_calls");
@@ -2666,20 +2676,20 @@ bool QLLMService::extractAssistantMessage(
             const auto id       = call.find("id");
             const auto type     = call.find("type");
             const auto function = call.find("function");
-            if (id == call.end() || !id->is_string() || id->get<std::string>().empty()
-                || type == call.end() || !type->is_string()
+            if (id == call.end() || !id->is_string() || type == call.end() || !type->is_string()
                 || type->get<std::string>() != "function" || function == call.end()
                 || !function->is_object()) {
                 return fail(QStringLiteral("Invalid tool call from LLM"));
             }
             const QString callId = QString::fromStdString(id->get<std::string>());
-            if (ids.contains(callId)) {
+            if (callId.trimmed().isEmpty() || ids.contains(callId)) {
                 return fail(QStringLiteral("Invalid tool call from LLM"));
             }
             ids.insert(callId);
             const auto name      = function->find("name");
             const auto arguments = function->find("arguments");
-            if (name == function->end() || !name->is_string() || name->get<std::string>().empty()
+            if (name == function->end() || !name->is_string()
+                || QString::fromStdString(name->get<std::string>()).trimmed().isEmpty()
                 || arguments == function->end() || !arguments->is_string()) {
                 return fail(QStringLiteral("Invalid tool call from LLM"));
             }

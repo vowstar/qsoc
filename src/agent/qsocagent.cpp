@@ -1991,7 +1991,8 @@ QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run, 
 
     owner->requestUsage_.complete(run->requestGeneration, response.value("usage", json::object()));
     owner->checkServerCount();
-    auto message = QSocMessageAuthority::withoutInternalKeys(response["choices"][0]["message"]);
+    auto message    = QSocMessageAuthority::withoutInternalKeys(response["choices"][0]["message"]);
+    message["role"] = "assistant";
     if (response.contains("usage") && response["usage"].is_object()) {
         message["_usage"] = response["usage"];
     }
@@ -2031,32 +2032,28 @@ QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run, 
         return IterationResult::Continue;
     }
 
-    /* Regular response without tool calls */
-    if (message.contains("content") && message["content"].is_string()) {
-        finalText = QString::fromStdString(message["content"].get<std::string>());
-
-        if (agentConfig.verbose) {
-            emit verboseOutput(QString("[Assistant]: %1").arg(finalText));
-            action = checkpoint();
-            if (action == CheckpointAction::Restart) {
-                return IterationResult::Continue;
-            }
-            if (action == CheckpointAction::Terminal) {
-                return IterationResult::Stopped;
-            }
-        }
-
-        if (!compactionCommitting_) {
-            message["role"] = "assistant";
-            messages.push_back(std::move(message));
-            ++historyRevision_;
-        }
-
-        return IterationResult::Complete;
+    finalText = QString::fromStdString(message.at("content").get<std::string>());
+    if (finalText.trimmed().isEmpty()) {
+        finalText = QStringLiteral("Error: Model stopped without an answer or tool call");
+        return IterationResult::Error;
     }
 
-    /* Empty response */
-    addMessage("assistant", "");
+    if (agentConfig.verbose) {
+        emit verboseOutput(QString("[Assistant]: %1").arg(finalText));
+        action = checkpoint();
+        if (action == CheckpointAction::Restart) {
+            return IterationResult::Continue;
+        }
+        if (action == CheckpointAction::Terminal) {
+            return IterationResult::Stopped;
+        }
+    }
+
+    if (!compactionCommitting_) {
+        messages.push_back(std::move(message));
+        ++historyRevision_;
+    }
+
     return IterationResult::Complete;
 }
 

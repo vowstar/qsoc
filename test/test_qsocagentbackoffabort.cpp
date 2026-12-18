@@ -120,7 +120,11 @@ public:
              retryAfter});
     }
 
-    void enqueueDeltas(const QList<json> &deltas, const QString &finish = {}, bool done = false)
+    void enqueueDeltas(
+        const QList<json> &deltas,
+        const QString     &finish       = {},
+        bool               done         = false,
+        const QString     &secondFinish = {})
     {
         QByteArray body;
         const auto append = [&body](const json &choice) {
@@ -131,6 +135,8 @@ public:
             append({{"delta", delta}});
         if (!finish.isEmpty())
             append({{"delta", json::object()}, {"finish_reason", finish.toStdString()}});
+        if (!secondFinish.isEmpty())
+            append({{"delta", json::object()}, {"finish_reason", secondFinish.toStdString()}});
         if (done)
             body += "data: [DONE]\n\n";
         responses_.enqueue({200, QByteArrayLiteral("text/event-stream"), std::move(body)});
@@ -1488,17 +1494,22 @@ private slots:
 
     void synchronousRequestFailureIsAnError_data()
     {
-        QTest::addColumn<bool>("invalidProxy");
-        QTest::newRow("proxy") << true;
-        QTest::newRow("http") << false;
+        QTest::addColumn<QString>("fault");
+        QTest::newRow("proxy") << QStringLiteral("proxy");
+        QTest::newRow("http") << QStringLiteral("http");
+        QTest::newRow("blank") << QStringLiteral("blank");
     }
 
     void synchronousRequestFailureIsAnError()
     {
-        QFETCH(bool, invalidProxy);
+        QFETCH(QString, fault);
+        const bool invalidProxy = fault == "proxy";
         MockServer server;
         QVERIFY(server.listen());
-        server.enqueueError(400);
+        if (fault == "blank")
+            server.enqueueCompletion(QStringLiteral(" \n\t "));
+        else
+            server.enqueueError(400);
         QLLMService service;
         configureService(service, server);
         if (invalidProxy) {
@@ -1523,6 +1534,10 @@ private slots:
         QCOMPARE(server.requestCount(), invalidProxy ? 0 : 1);
         if (invalidProxy)
             QVERIFY(result.contains("Invalid proxy configuration:"));
+        if (fault == "blank") {
+            server.enqueueCompletion(QStringLiteral("complete"));
+            QCOMPARE(agent.run(QStringLiteral("continue")), QStringLiteral("complete"));
+        }
     }
 
     void synchronousAgentPreservesEffort_data()
@@ -2043,14 +2058,21 @@ private slots:
                  {QStringLiteral("count"),
                   QStringLiteral("arguments"),
                   QStringLiteral("duplicate"),
+                  QStringLiteral("blank-id"),
+                  QStringLiteral("blank-name"),
                   QStringLiteral("syntax"),
                   QStringLiteral("length"),
                   QStringLiteral("content_filter"),
+                  QStringLiteral("insufficient_system_resource"),
+                  QStringLiteral("aborted"),
+                  QStringLiteral("error"),
                   QStringLiteral("truncated-json")}) {
                 const QByteArray row = (fault + (streaming ? "-stream" : "-sync")).toUtf8();
                 QTest::newRow(row.constData()) << streaming << fault;
             }
         }
+        QTest::newRow("wrong-role-sync") << false << QStringLiteral("wrong-role");
+        QTest::newRow("length-stop-stream") << true << QStringLiteral("length-stop");
     }
 
     void rejectedBatchHasNoEffects()
@@ -2067,17 +2089,28 @@ private slots:
             calls[1]["function"]["arguments"] = json({{"data", std::string(80, 'x')}}).dump();
         else if (fault == "duplicate")
             calls[1]["id"] = calls[0]["id"];
+        else if (fault == "blank-id")
+            calls[1]["id"] = "  ";
+        else if (fault == "blank-name")
+            calls[1]["function"]["name"] = "  ";
         else if (fault == "syntax" || fault == "truncated-json")
             calls[1]["function"]["arguments"] = "{";
         QString finish = QStringLiteral("tool_calls");
-        if (fault == "length" || fault == "truncated-json")
+        if (fault == "length" || fault == "truncated-json" || fault == "length-stop")
             finish = QStringLiteral("length");
-        else if (fault == "content_filter")
+        else if (
+            fault == "content_filter" || fault == "insufficient_system_resource" || fault == "error"
+            || fault == "aborted")
             finish = fault;
         if (streaming)
-            server.enqueueDeltas({{{"tool_calls", calls}}}, finish, true);
+            server.enqueueDeltas(
+                {{{"tool_calls", calls}}},
+                finish,
+                true,
+                fault == "length-stop" ? QStringLiteral("stop") : QString());
         else
-            server.enqueueRawToolCompletion(calls, json::object(), finish);
+            server.enqueueRawToolCompletion(
+                calls, fault == "wrong-role" ? json{{"role", "user"}} : json::object(), finish);
         QLLMService service;
         configureService(service, server);
         auto endpoint                            = service.getCurrentModelConfig();

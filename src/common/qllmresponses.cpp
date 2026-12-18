@@ -46,6 +46,8 @@ json assistantMessage(const json &items)
     for (const auto &item : items) {
         const auto &type = item.at("type");
         if (type == "message" && item.at("role") == "assistant") {
+            if (item.contains("status") && item.at("status") != "completed")
+                return nullptr;
             if (!item.at("content").is_array())
                 throw std::invalid_argument("Invalid Responses message content");
             for (const auto &part : item.at("content")) {
@@ -89,7 +91,7 @@ bool replay(json &input, const json &message, const std::string &route)
         return false;
     const auto &items    = saved->at("output");
     const json  original = assistantMessage(items);
-    if (original.at("content") != message.at("content")
+    if (original.is_null() || original.at("content") != message.at("content")
         || original.value("tool_calls", json::array()) != message.value("tool_calls", json::array()))
         return false;
     input.insert(input.end(), items.begin(), items.end());
@@ -214,7 +216,9 @@ json toChatResponse(const json &response, const QString &route)
         const auto &items = response.at("output");
         if (items.empty())
             return {{"error", "Empty Responses output"}};
-        json message         = assistantMessage(items);
+        json message = assistantMessage(items);
+        if (message.is_null())
+            return {{"error", "Incomplete Responses message"}};
         message[replayField] = {{"route", route.toStdString()}, {"output", items}};
         const auto reason    = message.contains("tool_calls") ? "tool_calls" : "stop";
         json       result    = {

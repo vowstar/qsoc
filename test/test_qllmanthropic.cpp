@@ -534,6 +534,37 @@ private slots:
             StreamDecoder::Status::Malformed);
     }
 
+    void streamKeepsFailureAndFinalUsage_data()
+    {
+        QTest::addColumn<QString>("first");
+        QTest::addColumn<QString>("second");
+        QTest::addColumn<QString>("finish");
+        QTest::newRow("truncated") << "max_tokens" << "end_turn" << "length";
+        QTest::newRow("filtered") << "refusal" << "end_turn" << "content_filter";
+        QTest::newRow("late-error") << "tool_use" << "max_tokens" << "length";
+        QTest::newRow("repeated") << "end_turn" << "end_turn" << "stop";
+    }
+
+    void streamKeepsFailureAndFinalUsage()
+    {
+        QFETCH(QString, first);
+        QFETCH(QString, second);
+        QFETCH(QString, finish);
+        const json events = json::array(
+            {{{"type", "message_start"}, {"message", {{"usage", {{"input_tokens", 2}}}}}},
+             {{"type", "message_delta"}, {"delta", {{"stop_reason", first.toStdString()}}}},
+             {{"type", "message_delta"},
+              {"delta", {{"stop_reason", second.toStdString()}}},
+              {"usage", {{"output_tokens", 4}}}}});
+        StreamDecoder decoder;
+        QString       text;
+        QString       reasoning;
+        const json    response = feedAll(decoder, events, &text, &reasoning);
+        QVERIFY(!response.contains("failed"));
+        QCOMPARE(response["choices"][0]["finish_reason"].get<std::string>(), finish.toStdString());
+        QCOMPARE(response["usage"]["completion_tokens"].get<int>(), 4);
+    }
+
     void errorEventCarriesStatus_data()
     {
         QTest::addColumn<QString>("type");
