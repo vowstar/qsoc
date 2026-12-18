@@ -2152,11 +2152,14 @@ private slots:
     {
         QTest::addColumn<bool>("streaming");
         QTest::addColumn<QString>("finish");
+        QTest::addColumn<bool>("textOnly");
         for (const bool streaming : {false, true}) {
             for (const QString &finish : {QStringLiteral("length"), QStringLiteral("tool_calls")}) {
                 const QByteArray row = (finish + (streaming ? "-stream" : "-sync")).toUtf8();
-                QTest::newRow(row.constData()) << streaming << finish;
+                QTest::newRow(row.constData()) << streaming << finish << false;
             }
+            const QByteArray row = streaming ? "text-stream" : "text-sync";
+            QTest::newRow(row.constData()) << streaming << QStringLiteral("length") << true;
         }
     }
 
@@ -2164,20 +2167,24 @@ private slots:
     {
         QFETCH(bool, streaming);
         QFETCH(QString, finish);
+        QFETCH(bool, textOnly);
         MockServer server;
         QVERIFY(server.listen());
         SideEffectTool   tool;
         QSocToolRegistry registry;
         registry.registerTool(&tool);
-        json calls                        = buildToolCalls({tool.getName(), tool.getName()});
-        calls[1]["function"]["arguments"] = "{\"data\":\"unfinished";
+        json draft = {{"content", "Preamble"}};
+        if (!textOnly) {
+            draft["tool_calls"] = buildToolCalls({tool.getName(), tool.getName()});
+            draft["tool_calls"][1]["function"]["arguments"] = "{\"data\":\"unfinished";
+        }
         if (streaming) {
             server.enqueueToolCall(tool.getName());
-            server.enqueueDeltas({{{"content", "Preamble"}}, {{"tool_calls", calls}}}, finish, true);
+            server.enqueueDeltas({draft}, finish, true);
             server.enqueueStream(QStringLiteral("done"));
         } else {
             server.enqueueToolCompletion({tool.getName()});
-            server.enqueueRawToolCompletion(calls, json::object(), finish);
+            server.enqueueRawToolCompletion(nullptr, draft, finish);
             server.enqueueCompletion(QStringLiteral("done"));
         }
         QLLMService service;
@@ -2198,10 +2205,12 @@ private slots:
         const QByteArray retry = server.requestBody(2);
         QCOMPARE(retry.count("effect recorded"), 1);
         QCOMPARE(retry.count("one smaller step"), 1);
+        QVERIFY(lastUserMessage(server, 2).contains("one smaller step"));
         QVERIFY(!retry.contains("unfinished"));
         QVERIFY(!retry.contains("Preamble"));
         const auto history = agent.getMessages();
         QVERIFY(toolBatchHasExactlyOneResultPerCall(history, 1));
+        QVERIFY(history.dump().find("Preamble") == std::string::npos);
         QVERIFY(history.dump().find("one smaller step") == std::string::npos);
     }
 

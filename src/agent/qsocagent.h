@@ -1319,7 +1319,7 @@ private:
     void scheduleStreamRetry(
         const ActiveRunPtr &run, const QString &error, int delayMs, int attempt, int maxAttempts);
     void retryStreamWithCorrection(
-        const ActiveRunPtr &run, const QString &error, bool rejectedBatch = false);
+        const ActiveRunPtr &run, const QString &error, bool allowPartialText = false);
 
     /**
      * @brief Handle reasoning chunk from LLM

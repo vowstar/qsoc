@@ -494,10 +494,12 @@ private slots:
         QSocToolRegistry registry;
         QSocAgentConfig  config;
         config.autoLoadMemory = false;
+        config.maxRetries     = 0;
         QSocAgent  agent(nullptr, &service, &registry, config);
         QSignalSpy errors(&agent, &QSocAgent::runError);
         agent.run(QStringLiteral("First"));
         QCOMPARE(errors.count(), 1);
+        QVERIFY(errors.first().first().toString().contains(expected));
         QVERIFY(agent.getMessages().dump().find("partial draft") == std::string::npos);
         server.enqueue(jsonResponse(QStringLiteral("Done")));
         QCOMPARE(agent.run(QStringLiteral("Continue")), QStringLiteral("Done"));

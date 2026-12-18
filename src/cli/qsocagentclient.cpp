@@ -428,8 +428,10 @@ bool QSocCliWorker::runAgentClientLoop(
                 if (event.kind == Kind::ContentChunk || event.kind == Kind::ReasoningChunk
                     || (queryStreamed
                         && (event.kind == Kind::Retrying || event.kind == Kind::RunComplete))) {
-                    queryStreamed = true;
                     renderer.apply(event);
+                    queryStreamed = event.kind != Kind::Retrying;
+                    if (!queryStreamed)
+                        compositor.clearTranscript();
                 } else if (event.kind == Kind::Output) {
                     QSocConsole::out() << event.text << Qt::flush;
                 }

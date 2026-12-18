@@ -1296,9 +1296,9 @@ void QSocAgent::scheduleStreamRetry(
 }
 
 void QSocAgent::retryStreamWithCorrection(
-    const ActiveRunPtr &run, const QString &error, bool rejectedBatch)
+    const ActiveRunPtr &run, const QString &error, bool allowPartialText)
 {
-    if (run->recovery.corrected || (run->responseTextSeen && !rejectedBatch)) {
+    if (run->recovery.corrected || (run->responseTextSeen && !allowPartialText)) {
         finishStreamRun(run, RunOutcome::Error, error);
         return;
     }
@@ -1342,7 +1342,9 @@ void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
     if (finishAbort()) {
         return;
     }
-    if (details.kind == QLLMStreamFailure::IncompleteToolCall && owner->agentConfig.maxRetries > 0) {
+    if ((details.kind == QLLMStreamFailure::IncompleteToolCall
+         || details.kind == QLLMStreamFailure::OutputLimit)
+        && owner->agentConfig.maxRetries > 0) {
         owner->retryStreamWithCorrection(run, error, true);
         return;
     }
@@ -1356,8 +1358,7 @@ void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
         return;
     }
     if (details.kind == QLLMStreamFailure::ThinkingLoop
-        || details.kind == QLLMStreamFailure::EmptyResponse
-        || (details.kind == QLLMStreamFailure::OutputLimit && owner->agentConfig.maxRetries > 0)) {
+        || details.kind == QLLMStreamFailure::EmptyResponse) {
         owner->retryStreamWithCorrection(run, error);
         return;
     }
@@ -4184,15 +4185,17 @@ json QSocAgent::wireMessages(const QString &systemPrompt) const
     injectPerTurnReminders(wire);
     if (activeRun_ && activeRun_->recovery.corrected) {
         const auto correction = QStringLiteral(
-            "The previous attempt ended without a result. Use the completed tool results. "
-            "Take one smaller step allowed by the current mode. Send at most one tool call "
-            "with complete JSON arguments. Do not repeat completed actions. "
-            "If the task is complete, answer briefly.");
+            "The previous attempt ended without a result. Use completed tool results. "
+            "Do not repeat completed actions. Aim for a reply under 200 words or take "
+            "one smaller step allowed by the current mode. Send at most one tool call "
+            "with complete JSON arguments.");
         const auto service = activeRun_->llm;
         if (service && service->getCurrentModelConfig().api == LLMApi::OpenAIResponses)
             wire.push_back({{"role", "developer"}, {"content", wrapSystemReminder(correction)}});
-        else
+        else if (agentConfig.isSubAgent)
             appendTurnReminder(wire, correction);
+        else
+            wire.push_back({{"role", "user"}, {"content", wrapSystemReminder(correction)}});
     }
     return wire;
 }
