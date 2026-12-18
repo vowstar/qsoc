@@ -3,6 +3,7 @@
 
 #include "agent/tool/qsoctoolgrep.h"
 #include "agent/qsocworkspacefs.h"
+#include "agent/tool/qsoctoolarguments_p.h"
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -16,6 +17,8 @@ constexpr qint64 kFileBytes   = 2 * 1024 * 1024;
 constexpr qint64 kScanBytes   = 32 * 1024 * 1024;
 constexpr int    kEntries     = 10000;
 constexpr int    kFiles       = 512;
+constexpr int    kMaxContext  = 5;
+constexpr int    kMaxResults  = 500;
 constexpr int    kDepth       = 16;
 constexpr int    kOutputBytes = 120 * 1024;
 constexpr int    kLineBytes   = 64 * 1024;
@@ -69,8 +72,6 @@ QString parseQuery(const json &arguments, GrepQuery *query)
         pattern              = QString::fromStdString(arguments.at("pattern").get<std::string>());
         query->path          = QString::fromStdString(arguments.value("path", std::string(".")));
         query->glob          = QString::fromStdString(arguments.value("glob", std::string()));
-        query->context       = arguments.value("context", 0);
-        query->maxResults    = arguments.value("max_results", 50);
         query->includeHidden = arguments.value("include_hidden", false);
         ignoreCase           = arguments.value("ignore_case", false);
         literal              = arguments.value("literal", false);
@@ -79,10 +80,14 @@ QString parseQuery(const json &arguments, GrepQuery *query)
     }
     if (!QSocWorkspaceFs::isContainedRelative(query->path))
         return QStringLiteral("Error: use a path relative to the workspace root, such as rtl");
-    if (pattern.isEmpty() || pattern.size() > 1024 || query->glob.size() > 1024
-        || query->context < 0 || query->context > 5 || query->maxResults < 1
-        || query->maxResults > 500)
-        return QStringLiteral("Error: pattern, context or result limit is out of range");
+    if (pattern.isEmpty() || pattern.size() > 1024 || query->glob.size() > 1024)
+        return QStringLiteral(
+            "Error: use a nonempty pattern and at most 1024 characters per pattern or glob");
+    if (!QSocToolArguments::integerOption(arguments, "context", 0, kMaxContext, &query->context))
+        return QStringLiteral("Error: context must be an integer from 0 to %1").arg(kMaxContext);
+    if (!QSocToolArguments::integerOption(
+            arguments, "max_results", 1, kMaxResults, &query->maxResults))
+        return QStringLiteral("Error: max_results must be an integer from 1 to %1").arg(kMaxResults);
     const auto options = ignoreCase ? QRegularExpression::CaseInsensitiveOption
                                     : QRegularExpression::NoPatternOption;
     query->expression  = QRegularExpression(
@@ -287,12 +292,12 @@ json QSocToolGrep::getParametersSchema() const
           {"context",
            {{"type", "integer"},
             {"minimum", 0},
-            {"maximum", 5},
+            {"maximum", kMaxContext},
             {"description", "Lines before and after each match (default: 0)"}}},
           {"max_results",
            {{"type", "integer"},
             {"minimum", 1},
-            {"maximum", 500},
+            {"maximum", kMaxResults},
             {"description", "Maximum matching lines (default: 50)"}}}}},
         {"required", json::array({"pattern"})}};
 }
@@ -309,7 +314,8 @@ QString QSocToolGrep::execute(const json &arguments)
     QSocWorkspaceFs::Entry start;
     QString                error;
     if (fs->stat(query.path, &start, &error) != QSocWorkspaceFs::Result::Ok)
-        return QStringLiteral("Error: search path is unavailable: %1").arg(error);
+        return QStringLiteral("Error: search path is unavailable: %1")
+            .arg(error.isEmpty() ? query.path : error);
     const QString                       identity = fs->identity();
     const QPointer<QSocToolCallContext> call(currentCallContext());
     QList<Pending>                      pending{{query.path, 0, start}};

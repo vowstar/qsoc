@@ -884,7 +884,7 @@ on a remote workspace.
     table.header([Tool], [Arguments]),
     table.hline(),
     [`read_file`],
-    [`file_path`; `offset` (first line, default 0); `max_lines` (default 500).
+    [`file_path`; `offset` (lines to skip, default 0); `max_lines` (default 500).
      If you omit `max_lines`, `read_file` also accepts `limit` as the line count.
      Text past the window ends with a `[truncated: ...]` line naming the next
      offset. Images (PNG, JPG, GIF, WebP) return as image content. One read
@@ -904,7 +904,7 @@ on a remote workspace.
     [`grep`],
     [`pattern`; `path` (workspace-relative, default `.`); `glob`;
      `literal`; `ignore_case`; `include_hidden`; `context` (0 to 5);
-     `max_results` (default 50, maximum 500).
+     `max_results` (1 to 500, default 50). Both counts must be integers.
      Returns matching paths, line numbers, text and optional context],
     [`write_file`],
     [`file_path`, `content`. Creates missing parent directories],

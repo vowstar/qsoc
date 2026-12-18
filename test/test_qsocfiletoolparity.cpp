@@ -19,6 +19,8 @@
 #include <QHash>
 #include <QtTest>
 
+#include <limits>
+
 using json = nlohmann::json;
 
 /*
@@ -301,6 +303,20 @@ private slots:
         QCOMPARE(
             Core::applyEdit("x", call).error,
             QStringLiteral("Error: old_string not found in file: f"));
+    }
+
+    void aReadWindowClampsLargeUnsignedArguments()
+    {
+        constexpr quint64 huge    = std::numeric_limits<quint64>::max();
+        constexpr int     largest = std::numeric_limits<int>::max();
+
+        const Core::ReadWindow clamped = Core::readWindow({{"offset", huge}, {"limit", huge}});
+        QCOMPARE(clamped.offset, largest);
+        QCOMPARE(clamped.maxLines, largest);
+        QCOMPARE(Core::readWindow({{"max_lines", huge}}).maxLines, largest);
+        QCOMPARE(Core::listCall({{"limit", huge}}).limit, largest);
+        QCOMPARE(Core::readWindow({{"max_lines", 7}, {"limit", 3}}).maxLines, 7);
+        QCOMPARE(Core::readWindow({{"offset", -5}}).offset, 0);
     }
 
     void aReadWindowEndsWithOneMarker()

@@ -163,6 +163,18 @@ private slots:
         QTest::newRow("bad-type") << QStringLiteral(R"({"pattern":"clk","context":"many"})");
         QTest::newRow("large-context") << QStringLiteral(R"({"pattern":"clk","context":6})");
         QTest::newRow("zero-limit") << QStringLiteral(R"({"pattern":"clk","max_results":0})");
+        QTest::newRow("boolean-context") << QStringLiteral(R"({"pattern":"clk","context":true})");
+        QTest::newRow("fraction-context") << QStringLiteral(R"({"pattern":"clk","context":1.8})");
+        QTest::newRow("overflow-context")
+            << QStringLiteral(R"({"pattern":"clk","context":4294967297})");
+        QTest::newRow("underflow-context")
+            << QStringLiteral(R"({"pattern":"clk","context":-4294967295})");
+        QTest::newRow("boolean-limit") << QStringLiteral(R"({"pattern":"clk","max_results":true})");
+        QTest::newRow("fraction-limit") << QStringLiteral(R"({"pattern":"clk","max_results":1.8})");
+        QTest::newRow("overflow-limit")
+            << QStringLiteral(R"({"pattern":"clk","max_results":4294967297})");
+        QTest::newRow("underflow-limit")
+            << QStringLiteral(R"({"pattern":"clk","max_results":-4294967295})");
     }
 
     void invalidArguments()
@@ -170,8 +182,34 @@ private slots:
         QFETCH(QString, arguments);
         MemoryFs     fs;
         QSocToolGrep tool(nullptr, &fs);
+        fs.files["clock.sv"] = "clk\n";
         QVERIFY(tool.execute(json::parse(arguments.toStdString())).startsWith("Error:"));
         QCOMPARE(fs.boundedReads, 0);
+    }
+
+    void missingPathNamesTheFile()
+    {
+        MemoryFs     fs;
+        QSocToolGrep tool(nullptr, &fs);
+        const auto   error = tool.execute({{"pattern", "clk"}, {"path", "missing.sv"}});
+        QVERIFY(error.startsWith("Error:"));
+        QVERIFY(error.contains("missing.sv"));
+        QCOMPARE(fs.boundedReads, 0);
+    }
+
+    void validLimitEndpoints()
+    {
+        MemoryFs     fs;
+        QSocToolGrep tool(nullptr, &fs);
+        fs.files["clock.sv"] = "clk\n";
+        const json low       = {{"pattern", "clk"}, {"context", 0}, {"max_results", 1}};
+        const json high      = {{"pattern", "clk"}, {"context", 5}, {"max_results", 500}};
+        for (const json &arguments : {low, high}) {
+            const json result = search(&tool, arguments);
+            QVERIFY2(!result.contains("error"), result.dump().c_str());
+            QCOMPARE(result["matches"].size(), std::size_t(1));
+        }
+        QCOMPARE(fs.boundedReads, 2);
     }
 
     void boundedBackendAndBindingSwitch()

@@ -7,6 +7,7 @@
 #include "agent/qsocinputsnapshot.h"
 #include "agent/remote/qsocagentremote.h"
 #include "agent/remote/qsocsftpclient.h"
+#include "agent/tool/qsoctoolarguments_p.h"
 #include "agent/tool/qsoctoolfilecore.h"
 #include "agent/tool/qsoctoolpath.h"
 #include "common/qllmservice.h"
@@ -319,21 +320,7 @@ struct Options
     QString               renderer;
 };
 
-bool integerOption(const json &arguments, const char *name, int minimum, int maximum, int *target)
-{
-    const auto field = arguments.find(name);
-    if (field == arguments.end())
-        return true;
-    if (!field->is_number_integer())
-        return false;
-    if (field->is_number_unsigned() && field->get<quint64>() > static_cast<quint64>(maximum))
-        return false;
-    const qint64 value = field->get<qint64>();
-    if (value < minimum || value > maximum)
-        return false;
-    *target = static_cast<int>(value);
-    return true;
-}
+using QSocToolArguments::integerOption;
 
 QString digest(const QByteArray &bytes)
 {

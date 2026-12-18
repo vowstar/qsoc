@@ -63,8 +63,11 @@ int intArg(const json &arguments, const char *key, int fallback, int minimum)
     if (it == arguments.end() || !it->is_number_integer()) {
         return fallback;
     }
-    const auto value = it->get<long long>();
-    return value < minimum ? fallback : static_cast<int>(std::min<long long>(value, INT_MAX));
+    if (it->is_number_unsigned() && it->get<quint64>() > static_cast<quint64>(INT_MAX)) {
+        return INT_MAX;
+    }
+    const qint64 value = it->get<qint64>();
+    return value < minimum ? fallback : static_cast<int>(std::min<qint64>(value, INT_MAX));
 }
 
 /* Depth-first walk of one listing, sorted per directory. */
