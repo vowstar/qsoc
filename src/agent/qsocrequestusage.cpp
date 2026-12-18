@@ -230,8 +230,9 @@ bool QSocRequestUsage::complete(quint64 generation, const json &usage)
         cached.reset();
     }
     /* A server count must match what the same request reports. */
+    const qint64 tolerance = *input / 100 * 3 + *input % 100 * 3 / 100 + 64;
     if (counted && sameRequest(counted->request, request)
-        && qAbs(counted->inputTokens - *input) > *input * 3 / 100 + 64) {
+        && qAbs(counted->inputTokens - *input) > tolerance) {
         mismatch_ = QSocCountMismatch{counted->inputTokens, *input};
     }
     observed_.inputTokens += *input;

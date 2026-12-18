@@ -190,6 +190,20 @@ private slots:
         QCOMPARE(observed.cachedTokens, qint64(0));
     }
 
+    void countMismatchKeepsIntegerTolerance()
+    {
+        constexpr qint64 base      = qint64{1} << 55;
+        constexpr qint64 reported  = 100 * base + 99;
+        constexpr qint64 tolerance = 3 * base + 66;
+        for (const qint64 delta : {qint64(0), tolerance, tolerance + 1}) {
+            QSocRequestUsage usage;
+            const auto       initial = request();
+            usage.recordCount(initial, reported - delta);
+            QVERIFY(usage.complete(usage.begin(initial), {{"prompt_tokens", reported}}));
+            QCOMPARE(usage.takeCountMismatch().has_value(), delta > tolerance);
+        }
+    }
+
     void rejectsMalformedAndOverflowingUsage()
     {
         QSocRequestUsage  usage;
