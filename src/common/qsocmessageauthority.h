@@ -49,6 +49,22 @@ bool isRuntimeReminder(const nlohmann::json &message);
 bool isUserRequest(const nlohmann::json &message);
 
 /**
+ * @brief A null tool list on assistant text means no calls. Preserve malformed fields for validation.
+ */
+inline const nlohmann::json *toolCallsField(const nlohmann::json &message)
+{
+    const auto calls = message.find("tool_calls");
+    if (calls == message.end()) {
+        return nullptr;
+    }
+    if (calls->is_null() && message.contains("role") && message.at("role") == "assistant"
+        && message.contains("content") && message.at("content").is_string()) {
+        return nullptr;
+    }
+    return &*calls;
+}
+
+/**
  * @brief Drop QSoC-internal @c _ keys from a message QSoC did not write.
  */
 nlohmann::json withoutInternalKeys(nlohmann::json message);

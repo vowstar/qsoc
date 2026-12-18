@@ -265,6 +265,17 @@ void Test::checkpointContinuesValidHistory()
          {{"role", "tool"}, {"tool_call_id", "a"}, {"content", "done"}}});
     plan = QSocSessionRecovery::makePlan(run, completedToolBatch, currentContext());
     QVERIFY(plan.action == QSocSessionRecovery::Action::ResumeHistory);
+
+    const json followUp = {{"role", "user"}, {"content", "continue"}};
+    json       text     = {{"role", "assistant"}, {"content", "answer"}};
+    QVERIFY(QSocSessionRecovery::historySafeForNewTurn(json::array({text})));
+    for (const json &calls : {json(nullptr), json::array()}) {
+        text["tool_calls"] = calls;
+        const json history = json::array({text, followUp});
+        QVERIFY(QSocSessionRecovery::historySafeForNewTurn(history));
+        plan = QSocSessionRecovery::makePlan(run, history, currentContext());
+        QVERIFY(plan.action == QSocSessionRecovery::Action::ResumeHistory);
+    }
 }
 
 void Test::assistantTailContinuesOnlyActiveGoal()
@@ -432,6 +443,8 @@ void Test::malformedHistoryFailsClosed()
              json::object(),
              json::array({json::object()}),
              json::array({{{"role", "tool"}, {"tool_call_id", "orphan"}, {"content", "x"}}}),
+             json::array({{{"role", "assistant"}, {"content", "answer"}, {"tool_calls", 7}}}),
+             json::array({{{"role", "assistant"}, {"content", nullptr}, {"tool_calls", nullptr}}}),
              json::array(
                  {{{"role", "assistant"},
                    {"tool_calls", json::array({toolCall("dup"), toolCall("dup")})}}}),

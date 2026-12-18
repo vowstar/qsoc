@@ -25,8 +25,8 @@ int safeBoundary(const json &history, int proposed)
     while (boundary > 0 && history[static_cast<size_t>(boundary)].value("role", "") == "tool") {
         --boundary;
     }
-    if (history[static_cast<size_t>(boundary)].value("role", "") == "assistant"
-        && history[static_cast<size_t>(boundary)].contains("tool_calls")) {
+    const auto &message = history[static_cast<size_t>(boundary)];
+    if (message.value("role", "") == "assistant" && QSocMessageAuthority::toolCallsField(message)) {
         ++boundary;
         while (boundary < count
                && history[static_cast<size_t>(boundary)].value("role", "") == "tool") {
@@ -55,8 +55,8 @@ bool completeToolPairs(const json &history)
         if (!pending.isEmpty()) {
             return false;
         }
-        const auto calls = message.find("tool_calls");
-        if (calls == message.end()) {
+        const auto *calls = QSocMessageAuthority::toolCallsField(message);
+        if (!calls) {
             continue;
         }
         if (role != "assistant" || !calls->is_array()) {

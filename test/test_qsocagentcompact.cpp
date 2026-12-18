@@ -336,6 +336,7 @@ private slots:
                     {{"role", index % 2 ? "assistant" : "user"},
                      {"content", content.toStdString()}});
             }
+            history.back()["tool_calls"] = nullptr;
             parent->setMessages(history);
             QVERIFY(parent->compact() > 0);
             QVERIFY(QSocSession::loadMessages(sessionPath) == parent->getMessages());
@@ -993,6 +994,10 @@ private slots:
         msgs.push_back({{"role", "user"}, {"content", "test"}});
         agent->setMessages(msgs);
         QCOMPARE(agent->findSafeBoundary(0), 0);
+        QCOMPARE(agent->findSafeBoundary(1), 1);
+
+        msgs.push_back({{"role", "assistant"}, {"content", "answer"}, {"tool_calls", nullptr}});
+        agent->setMessages(msgs);
         QCOMPARE(agent->findSafeBoundary(1), 1);
 
         delete agent;

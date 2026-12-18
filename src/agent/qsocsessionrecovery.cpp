@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "agent/qsocsessionrecovery.h"
+#include "common/qsocmessageauthority.h"
 
 #include <QList>
 #include <QMap>
@@ -67,14 +68,15 @@ ToolScan scanTools(const json &messages)
                 scan.valid = false;
                 return scan;
             }
-            if (!message.contains("tool_calls")) {
+            const auto *calls = QSocMessageAuthority::toolCallsField(message);
+            if (!calls) {
                 continue;
             }
-            if (!message["tool_calls"].is_array()) {
+            if (!calls->is_array()) {
                 scan.valid = false;
                 return scan;
             }
-            if (message["tool_calls"].empty()) {
+            if (calls->empty()) {
                 continue;
             }
             scan.callOrder.clear();
@@ -83,7 +85,7 @@ ToolScan scanTools(const json &messages)
             scan.uncertain.clear();
             scan.skipped.clear();
             scan.names.clear();
-            for (const json &call : message["tool_calls"]) {
+            for (const json &call : *calls) {
                 QString id;
                 QString name;
                 if (!validToolCall(call, &id, &name) || scan.expected.contains(id)) {
