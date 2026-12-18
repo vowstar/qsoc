@@ -2690,6 +2690,58 @@ private slots:
         QCOMPARE(server.requestCount(), 1);
     }
 
+    void synchronousPersistence_data()
+    {
+        using Point = QSocAgent::PersistencePoint;
+        QTest::addColumn<Point>("point");
+        QTest::addColumn<bool>("persist");
+        QTest::newRow("success") << Point::Completed << true;
+        QTest::newRow("before-request") << Point::BeforeRequest << false;
+        QTest::newRow("before-tool") << Point::BeforeTool << false;
+        QTest::newRow("completed") << Point::Completed << false;
+    }
+
+    void synchronousPersistence()
+    {
+        using Point = QSocAgent::PersistencePoint;
+        QFETCH(Point, point);
+        QFETCH(bool, persist);
+        MockServer server;
+        QVERIFY(server.listen());
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        SideEffectTool   tool;
+        registry.registerTool(&tool);
+        if (point == Point::BeforeTool)
+            server.enqueueToolCompletion({tool.getName()});
+        else
+            server.enqueueCompletion(QStringLiteral("done"));
+        QSocAgent    agent(nullptr, &service, &registry, testConfig());
+        QSignalSpy   completed(&agent, &QSocAgent::runComplete);
+        QSignalSpy   errors(&agent, &QSocAgent::runError);
+        QSignalSpy   aborted(&agent, &QSocAgent::runAborted);
+        QList<Point> points;
+        agent.setPersistenceBarrier([&](Point current, const QString &) {
+            points.append(current);
+            return persist || current != point;
+        });
+
+        const QString answer = agent.run(QStringLiteral("hello"));
+        QVERIFY(!agent.isRunning());
+        QCOMPARE(points.count(point), 1);
+        QCOMPARE(points.last(), point == Point::Completed ? Point::Completed : Point::Error);
+        QCOMPARE(server.requestCount(), point == Point::BeforeRequest ? 0 : 1);
+        QCOMPARE(tool.executeCount(), 0);
+        QCOMPARE(completed.count(), 0);
+        QCOMPARE(aborted.count(), 0);
+        QCOMPARE(errors.count(), persist ? 0 : 1);
+        QCOMPARE(
+            answer, persist ? QStringLiteral("done") : QStringLiteral("Session persistence failed"));
+        if (!persist)
+            QCOMPARE(errors.first().at(0).toString(), answer);
+    }
+
     void failedCompletedBarrierSkipsStopHook()
     {
         MockServer server;

@@ -1273,6 +1273,7 @@ private:
     CheckpointAction  checkpointRun(const ActiveRunPtr &run);
     QSocTokenEstimate estimateFromSnapshot(const QString &systemPrompt, const json &tools) const;
     void              finishToolBatch(const ActiveRunPtr &run);
+    bool              persistOutcome(RunOutcome outcome);
     void finishStreamRun(const ActiveRunPtr &run, RunOutcome outcome, const QString &payload);
     void finishSynchronousRun(const ActiveRunPtr &run, RunOutcome outcome);
     void requestStop(StopMode mode);

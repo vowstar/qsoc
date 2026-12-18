@@ -1297,6 +1297,8 @@ partial answer. This correction runs once per step and keeps completed
 tool results. Single queries discard the interrupted draft before printing
 the answer.
 If it fails again, continue in the same session with a smaller request.
+If the session cannot save the completed reply, qsoc reports the failure
+in both streaming and non-streaming mode.
 
 When a batch contains several calls, qsoc shares the remaining context
 among pending text results. Each result can use up to 4096 estimated

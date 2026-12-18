@@ -425,6 +425,16 @@ void QSocAgent::finishToolBatch(const ActiveRunPtr &run)
     }
 }
 
+bool QSocAgent::persistOutcome(RunOutcome outcome)
+{
+    const PersistencePoint point = outcome == RunOutcome::Complete ? PersistencePoint::Completed
+                                   : outcome == RunOutcome::RetryDeferred
+                                       ? PersistencePoint::RetryDeferred
+                                   : outcome == RunOutcome::Error ? PersistencePoint::Error
+                                                                  : PersistencePoint::Aborted;
+    return runPersistenceBarrier(point);
+}
+
 void QSocAgent::finishSynchronousRun(const ActiveRunPtr &run, RunOutcome outcome)
 {
     if (!isCurrentRun(run)) {
@@ -432,16 +442,17 @@ void QSocAgent::finishSynchronousRun(const ActiveRunPtr &run, RunOutcome outcome
     }
     const QPointer<QSocAgent> owner(this);
     finishToolBatch(run);
-    const PersistencePoint point = outcome == RunOutcome::Complete ? PersistencePoint::Completed
-                                   : outcome == RunOutcome::Error  ? PersistencePoint::Error
-                                                                   : PersistencePoint::Aborted;
-    runPersistenceBarrier(point);
+    const bool persisted = persistOutcome(outcome);
     if (owner.isNull() || owner->activeRun_ != run) {
         return;
     }
     requestUsage_.discardPending();
     run->phase = RunPhase::Terminal;
     activeRun_.reset();
+    if (!persisted && outcome == RunOutcome::Complete) {
+        run->stopError = QStringLiteral("Session persistence failed");
+        emit runError(run->stopError);
+    }
 }
 
 void QSocAgent::finishStreamRun(const ActiveRunPtr &run, RunOutcome outcome, const QString &payload)
@@ -455,16 +466,8 @@ void QSocAgent::finishStreamRun(const ActiveRunPtr &run, RunOutcome outcome, con
     run->phase = RunPhase::Finishing;
 
     const QPointer<QSocAgent> owner(this);
-    QString                   finalPayload   = payload;
-    const auto                persistOutcome = [this](RunOutcome value) {
-        const PersistencePoint point = value == RunOutcome::Complete ? PersistencePoint::Completed
-                                       : value == RunOutcome::RetryDeferred
-                                           ? PersistencePoint::RetryDeferred
-                                       : value == RunOutcome::Error ? PersistencePoint::Error
-                                                                    : PersistencePoint::Aborted;
-        return runPersistenceBarrier(point);
-    };
-    bool persisted = persistOutcome(outcome);
+    QString                   finalPayload = payload;
+    bool                      persisted    = persistOutcome(outcome);
     if (owner.isNull() || owner->activeRun_ != run || run->phase != RunPhase::Finishing) {
         return;
     }
@@ -951,7 +954,8 @@ QString QSocAgent::run(const QString &userQuery)
                 continue;
             }
             if (action == CheckpointAction::Terminal) {
-                return QStringLiteral("[Agent aborted]");
+                return run->stopError.isEmpty() ? QStringLiteral("[Agent aborted]")
+                                                : run->stopError;
             }
             owner->finishSynchronousRun(run, RunOutcome::Error);
             return QStringLiteral("[Agent aborted]");
@@ -1010,7 +1014,7 @@ QString QSocAgent::run(const QString &userQuery)
                 continue;
             }
             owner->finishSynchronousRun(run, RunOutcome::Complete);
-            return finalText;
+            return run->stopError.isEmpty() ? finalText : run->stopError;
         }
     }
 
@@ -1958,7 +1962,8 @@ QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run, 
         return IterationResult::Stopped;
     }
     if (!persisted) {
-        owner->finishSynchronousRun(run, RunOutcome::Error);
+        run->stopError = QStringLiteral("Session persistence failed");
+        owner->requestStop(StopMode::Hard);
         return IterationResult::Stopped;
     }
     if (const auto result = checkpointPreparation()) {
@@ -2428,9 +2433,8 @@ bool QSocAgent::handleToolCalls(const json &toolCalls, const ActiveRunPtr &run)
                     owner->finishStreamRun(
                         run, RunOutcome::Error, QStringLiteral("Session persistence failed"));
                 } else {
-                    run->stop.store(StopMode::Hard);
-                    run->stopSource.request_stop();
-                    owner->finishSynchronousRun(run, RunOutcome::Error);
+                    run->stopError = QStringLiteral("Session persistence failed");
+                    owner->requestStop(StopMode::Hard);
                 }
                 return false;
             }
