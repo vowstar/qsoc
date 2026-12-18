@@ -341,6 +341,23 @@ private slots:
         diagnostic.finish();
         QVERIFY(!diagnostic.result("/f", nullptr).fingerprint.isEmpty());
     }
+
+    void aReadWindowKeepsAnUnterminatedLineAtTheByteLimit()
+    {
+        const auto check = [](const QByteArray &page, const QByteArray &prefix = {}) {
+            Core::Reader reader({.offset = prefix.isEmpty() ? 0 : 1}, 16);
+            QVERIFY(reader.feed(prefix + page));
+            reader.finish();
+            const auto result = reader.result("/f", nullptr);
+            QCOMPARE(result.text, QString::fromLatin1(page));
+            QCOMPARE(result.complete, prefix.isEmpty());
+            QCOMPARE(result.fingerprint, QSocFileReadState::sha(prefix + page));
+        };
+        const QByteArray line(16, 'x');
+        check(line);
+        check(QByteArray("a\n") + QByteArray(14, 'y'));
+        check(line, "skip\n");
+    }
 };
 
 QSOC_TEST_MAIN(Test)

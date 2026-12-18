@@ -388,7 +388,8 @@ void Reader::finish()
         sniff();
     }
     if (m_mime.isEmpty() && !m_stopped && !m_pending.isEmpty()) {
-        m_pending += '\n';
+        if (m_body.size() + m_pending.size() < m_limit)
+            m_pending += '\n';
         takeLine(m_pending);
     }
     m_finished = true;
