@@ -35,7 +35,8 @@ void QSocAgentRuntime::wireAuxiliaryServices()
     auto      *prediction = new QSocPredictionController(this, d->llmService);
     const auto setting    = d->socConfig->getValue("agent.predict_input", "true").toLower();
     prediction->setEnabled(
-        setting != "false" && setting != "0" && setting != "off" && setting != "no");
+        !d->options.singleQuery && setting != "false" && setting != "0" && setting != "off"
+        && setting != "no");
     connect(prediction, &QSocPredictionController::ghostReady, this, [this](const QString &text) {
         QSocAgentRuntimeEvent event;
         event.kind = QSocAgentRuntimeEvent::Kind::InputPrediction;

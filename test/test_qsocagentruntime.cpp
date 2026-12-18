@@ -9,6 +9,7 @@
 #include "agent/qsoctaskeventqueue.h"
 #include "agent/qsoctool.h"
 #include "agent/runtime/qsocagentruntime.h"
+#include "agent/services/qsocpredictioncontroller.h"
 #include "agent/tool/qsoctoolshell.h"
 #include "common/qllmanthropic.h"
 #include "common/qllmservice.h"
@@ -208,6 +209,21 @@ private slots:
         QVERIFY(!options.continueLatestSession);
         QCOMPARE(options.temperature, -1.0);
         QVERIFY(options.projectDirectory.isEmpty());
+    }
+
+    void singleQueriesSkipInputPrediction()
+    {
+        QTemporaryDir project;
+        QVERIFY(project.isValid());
+        QSocAgentRuntimeOptions options;
+        options.projectDirectory = project.path();
+        for (const bool singleQuery : {false, true}) {
+            options.singleQuery = singleQuery;
+            QSocAgentRuntime runtime(options);
+            const auto      *prediction = runtime.findChild<QSocPredictionController *>();
+            QVERIFY(prediction);
+            QCOMPARE(prediction->isEnabled(), !singleQuery);
+        }
     }
 
     void eventRoundTripsThroughJson()

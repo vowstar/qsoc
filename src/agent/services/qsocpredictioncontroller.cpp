@@ -17,8 +17,8 @@ const QString kPredictionSystemPrompt = QStringLiteral(
     "type next: a short instruction or command to the assistant. 2 to 12 words. "
     "No quotes, no preamble, no explanation. Do not answer questions, do not "
     "describe what you will do, do not use first person ('I', 'Let me'), do not "
-    "call tools. If the next step is not obvious, reply with a short next-step "
-    "command like 'run the tests' or 'commit'.");
+    "call tools. Respect the user's scope. Return an empty line if the next "
+    "step is unclear or the user asked to stop.");
 
 constexpr int kMaxTranscriptMessages = 6;   /* Last ~3 turns */
 constexpr int kMaxAssistantChars     = 500; /* Truncate long replies */

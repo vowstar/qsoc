@@ -682,8 +682,9 @@ These settings can also be overridden by command-line options (see @agent-comman
      none, a child runs on the main agent's model). See @agent-dispatch],
     [agent.system_prompt], [Custom system prompt override],
     [agent.predict_input],
-    [Predict next input as ghost text using the selected model and effort:
-     true/false (default: true). Suggestions run only after you submit them],
+    [Suggest the next input in interactive sessions using the selected model
+     and effort (default `true`). Suggestions run only after you submit them.
+     Single queries (`--query`) skip prediction.],
     [agent.status_line],
     [Shell command (or map with `command` and `timeout_ms`) whose stdout
      becomes an extra status row; see @agent-status-line. Read from the
