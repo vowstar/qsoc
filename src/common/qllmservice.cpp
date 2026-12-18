@@ -13,6 +13,7 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QEventLoop>
+#include <QMetaMethod>
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -2103,11 +2104,9 @@ QLLMService::ParseResult QLLMService::processStreamBuffer(
             if (state->buffer.front() == '\n')
                 state->buffer.remove(0, 1);
         }
-        qsizetype       lineEnd        = state->buffer.indexOf('\n');
-        const qsizetype carriageReturn = state->buffer.indexOf('\r');
-        if (carriageReturn >= 0 && (lineEnd < 0 || carriageReturn < lineEnd))
-            lineEnd = carriageReturn;
-        if (lineEnd == -1) {
+        const auto &buffer = state->buffer;
+        const auto end = std::ranges::find_if(buffer, [](char c) { return c == '\n' || c == '\r'; });
+        if (end == buffer.cend()) {
             if (state->buffer.size() > state->limits.maxEventBytes) {
                 state->terminalError = QStringLiteral("LLM response event limit exceeded");
                 return ParseResult::ProviderError;
@@ -2117,13 +2116,14 @@ QLLMService::ParseResult QLLMService::processStreamBuffer(
             return state->replyFinished ? dispatchEvent() : ParseResult::NeedMore;
         }
 
+        const qsizetype lineEnd = end - buffer.cbegin();
         if (lineEnd > state->limits.maxEventBytes) {
             state->terminalError = QStringLiteral("LLM response event limit exceeded");
             return ParseResult::ProviderError;
         }
         state->skipStreamLf = state->buffer.at(lineEnd) == '\r';
         QByteArray rawLine  = state->buffer.left(lineEnd);
-        state->buffer       = state->buffer.mid(lineEnd + 1);
+        state->buffer.remove(0, lineEnd + 1);
         if (state->firstStreamLine) {
             state->firstStreamLine = false;
             if (rawLine.startsWith(QByteArray::fromHex("efbbbf")))
@@ -2368,13 +2368,16 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
                 }
             }
 
-            /* Emit signal with current state */
-            QString toolId = QString::fromStdString(
-                state->toolCalls[index]["id"].get<std::string>());
-            QString funcName = QString::fromStdString(
-                state->toolCalls[index]["function"]["name"].get<std::string>());
-            QString funcArgs = QString::fromStdString(
-                state->toolCalls[index]["function"]["arguments"].get<std::string>());
+            if (!owner->isSignalConnected(QMetaMethod::fromSignal(&QLLMService::streamToolCall)))
+                continue;
+
+            const auto &call     = state->toolCalls[index];
+            const auto &function = call["function"];
+            const QString toolId = QString::fromStdString(call["id"].get_ref<const std::string &>());
+            const QString funcName = QString::fromStdString(
+                function["name"].get_ref<const std::string &>());
+            const QString funcArgs = QString::fromStdString(
+                function["arguments"].get_ref<const std::string &>());
 
             emit owner->streamToolCall(toolId, funcName, funcArgs);
             if (!isStreamActive(owner, state)) {
