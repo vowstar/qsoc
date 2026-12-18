@@ -549,6 +549,25 @@ private slots:
         QCOMPARE(decoder.feed(event, &delta, &error), StreamDecoder::Status::Malformed);
     }
 
+    void streamOrdersWideBlockIndices()
+    {
+        StreamDecoder        decoder;
+        StreamDecoder::Delta delta;
+        QString              error;
+        const auto           start = [&](const json &index, const char *text) {
+            return decoder.feed(
+                {{"type", "content_block_start"},
+                 {"index", index},
+                 {"content_block", {{"type", "text"}, {"text", text}}}},
+                &delta,
+                &error);
+        };
+        QCOMPARE(start(quint64{1} << 63, "b"), StreamDecoder::Status::More);
+        QCOMPARE(start(0, "a"), StreamDecoder::Status::More);
+        QCOMPARE(decoder.response()["choices"][0]["message"]["content"], json("ab"));
+        QCOMPARE(start(-1, "x"), StreamDecoder::Status::Malformed);
+    }
+
     void streamKeepsFailureAndFinalUsage_data()
     {
         QTest::addColumn<QString>("first");

@@ -3,6 +3,8 @@
 
 #include "common/qllmresponselimits.h"
 
+#include <nlohmann/json.hpp>
+
 bool QLLMResponseLimits::valid() const
 {
     return maxBytes > 0 && maxBytes <= 512 * 1024 * 1024 && maxEventBytes > 0
@@ -35,4 +37,11 @@ bool qllmJsonDepthAllowed(std::string_view source, int limit)
         }
     }
     return true;
+}
+
+std::optional<quint64> qllmStreamIndex(const nlohmann::json &value)
+{
+    if (!value.is_number_integer() || (!value.is_number_unsigned() && value.get<qint64>() < 0))
+        return std::nullopt;
+    return value.get<quint64>();
 }

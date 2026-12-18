@@ -27,9 +27,9 @@ struct QLLMService::StreamState
     QByteArray                  eventData;
     QLLMResponseLimits          limits;
     qint64                      receivedBytes = 0;
-    QMap<qint64, qint64>        messageArgumentBytes;
+    QMap<quint64, qint64>       messageArgumentBytes;
     QString                     content;
-    QMap<int, json>             toolCalls;
+    QMap<quint64, json>         toolCalls;
     QString                     reasoning;
     QString                     reasoningField;
     QString                     finishReason;
@@ -399,15 +399,18 @@ QString httpBillingNotice(QNetworkReply *reply, const QByteArray &body)
     return billingNotice(payload.contains("error") ? payload.at("error") : payload, status);
 }
 
-QString finishReasonError(const json &choice)
+QString finishReasonError(const json &choice, QLLMStreamFailure *failure = nullptr)
 {
     const auto reason = choice.find("finish_reason");
     if (reason == choice.end())
         return {};
-    if (*reason == "length")
+    if (*reason == "length") {
+        if (failure)
+            *failure = QLLMStreamFailure::OutputLimit;
         return QStringLiteral(
             "LLM response truncated at its token limit. "
             "Continue in this session and ask for smaller steps.");
+    }
     if (*reason == "content_filter")
         return QStringLiteral("LLM response was filtered");
     if (*reason == "insufficient_system_resource" || *reason == "error" || *reason == "aborted")
@@ -492,17 +495,8 @@ QString validateStreamChunk(const json &chunk)
             }
         }
         if (toolCall.contains("index") && !toolCall["index"].is_null()) {
-            const json &index = toolCall["index"];
-            if (!index.is_number_integer()) {
-                return QStringLiteral("tool call index is not an integer");
-            }
-            const bool inRange = index.is_number_unsigned()
-                                     ? index.get<std::uint64_t>() <= static_cast<std::uint64_t>(
-                                           std::numeric_limits<int>::max())
-                                     : index.get<std::int64_t>() >= 0
-                                           && index.get<std::int64_t>()
-                                                  <= std::numeric_limits<int>::max();
-            if (!inRange) {
+            const auto index = qllmStreamIndex(toolCall["index"]);
+            if (!index || *index > static_cast<quint64>(std::numeric_limits<int>::max())) {
                 return QStringLiteral("tool call index is out of range");
             }
         }
@@ -1941,7 +1935,8 @@ void QLLMService::consumeStream(const QPointer<QLLMService> &owner, const Stream
     const bool replyFinished = state->replyFinished;
     const json response      = buildStreamResponse(state);
     QString    validationError;
-    if (!extractAssistantMessage(response, nullptr, &validationError, state->limits)) {
+    if (!extractAssistantMessage(
+            response, nullptr, &validationError, state->limits, &state->errorDetails.kind)) {
         failStream(owner, state, validationError);
         return;
     }
@@ -2237,14 +2232,19 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
         return ParseResult::NeedMore;
     }
 
-    const json &choice = chunk["choices"].front();
-    if (const auto error = finishReasonError(choice); !error.isEmpty()) {
-        state->terminalError = error;
-        return ParseResult::ProviderError;
-    }
+    const json &choice     = chunk["choices"].front();
     const json  emptyDelta = json::object();
     const json &delta = choice.contains("delta") && choice["delta"].is_object() ? choice["delta"]
                                                                                 : emptyDelta;
+
+    if (const auto error = finishReasonError(choice, &state->errorDetails.kind); !error.isEmpty()) {
+        if (state->errorDetails.kind == QLLMStreamFailure::OutputLimit
+            && (!state->toolCalls.isEmpty()
+                || (delta.contains("tool_calls") && !delta["tool_calls"].empty())))
+            state->errorDetails.kind = QLLMStreamFailure::IncompleteToolCall;
+        state->terminalError = error;
+        return ParseResult::ProviderError;
+    }
 
     /* Servers name the reasoning delta differently. The first non-empty
      * alias wins, so a chunk carrying two aliases is shown once. The text
@@ -2300,12 +2300,10 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
     /* Handle tool calls */
     if (delta.contains("tool_calls") && delta["tool_calls"].is_array()) {
         for (const auto &toolCall : delta["tool_calls"]) {
-            int index = 0;
-            if (toolCall.contains("index") && toolCall["index"].is_number_unsigned()) {
-                index = static_cast<int>(toolCall["index"].get<std::uint64_t>());
-            } else if (toolCall.contains("index") && toolCall["index"].is_number_integer()) {
-                index = static_cast<int>(toolCall["index"].get<std::int64_t>());
-            }
+            const auto    field = toolCall.find("index");
+            const quint64 index = field == toolCall.end() || field->is_null()
+                                      ? 0
+                                      : field->get<quint64>();
 
             /* Initialize tool call entry if needed */
             if (!state->toolCalls.contains(index)) {
@@ -2405,6 +2403,8 @@ QLLMService::ParseResult QLLMService::parseResponsesEvent(
                 = QLLMResponses::toChatResponse(response, state->responsesRoute);
             state->usage = response.value("usage", json::object());
             if (state->responsesCompletion.contains("error")) {
+                if (state->responsesCompletion.value("incomplete_reply", false))
+                    state->errorDetails.kind = QLLMStreamFailure::OutputLimit;
                 if (type == "response.completed" && response.at("output").is_array()
                     && response.at("output").empty())
                     state->errorDetails.kind = QLLMStreamFailure::EmptyResponse;
@@ -2440,19 +2440,23 @@ QLLMService::ParseResult QLLMService::parseResponsesEvent(
             emit owner->streamReasoningChunk(reasoning);
         } else if (type == "response.output_item.added" && event.at("item").at("type") == "function_call") {
             const auto &item  = event.at("item");
-            const int   index = event.at("output_index").get<int>();
-            if (state->toolCalls.contains(index)
+            const auto  index = qllmStreamIndex(event.at("output_index"));
+            if (!index)
+                return ParseResult::Malformed;
+            if (state->toolCalls.contains(*index)
                 || state->toolCalls.size() >= state->limits.maxToolCalls)
                 return ParseResult::Malformed;
-            state->toolCalls.insert(index, {{"id", item.at("call_id")}, {"name", item.at("name")}});
-            state->messageArgumentBytes.insert(index, 0);
+            state->toolCalls.insert(*index, {{"id", item.at("call_id")}, {"name", item.at("name")}});
+            state->messageArgumentBytes.insert(*index, 0);
             emit owner->streamToolCall(
                 QString::fromStdString(item.at("call_id").get<std::string>()),
                 QString::fromStdString(item.at("name").get<std::string>()),
                 {});
         } else if (type == "response.function_call_arguments.delta") {
-            const int index = event.at("output_index").get<int>();
-            auto      bytes = state->messageArgumentBytes.find(index);
+            const auto index = qllmStreamIndex(event.at("output_index"));
+            if (!index)
+                return ParseResult::Malformed;
+            auto bytes = state->messageArgumentBytes.find(*index);
             if (bytes == state->messageArgumentBytes.end())
                 return ParseResult::Malformed;
             const auto &part = event.at("delta").get_ref<const std::string &>();
@@ -2462,7 +2466,7 @@ QLLMService::ParseResult QLLMService::parseResponsesEvent(
                 return ParseResult::ProviderError;
             }
             bytes.value() += static_cast<qint64>(part.size());
-            const auto &call = state->toolCalls.constFind(index).value();
+            const auto &call = state->toolCalls.constFind(*index).value();
             emit        owner->streamToolCall(
                 QString::fromStdString(call.at("id").get<std::string>()),
                 QString::fromStdString(call.at("name").get<std::string>()),
@@ -2488,8 +2492,10 @@ QLLMService::ParseResult QLLMService::parseAnthropicEvent(
         if (type == "content_block_start") {
             const auto &block = event.at("content_block");
             if (block.value("type", std::string()) == "tool_use") {
-                const qint64 index = event.at("index").get<qint64>();
-                if (state->messageArgumentBytes.contains(index)
+                const auto index = qllmStreamIndex(event.at("index"));
+                if (!index)
+                    return ParseResult::Malformed;
+                if (state->messageArgumentBytes.contains(*index)
                     || state->messageArgumentBytes.size() >= state->limits.maxToolCalls)
                     return rejectLimit();
                 const auto input = block.find("input");
@@ -2497,13 +2503,15 @@ QLLMService::ParseResult QLLMService::parseAnthropicEvent(
                     && input->dump().size()
                            > static_cast<std::size_t>(state->limits.maxArgumentBytes))
                     return rejectLimit();
-                state->messageArgumentBytes.insert(index, 0);
+                state->messageArgumentBytes.insert(*index, 0);
             }
         } else if (type == "content_block_delta") {
             const auto &delta = event.at("delta");
             if (delta.value("type", std::string()) == "input_json_delta") {
-                const qint64 index = event.at("index").get<qint64>();
-                const auto   found = state->messageArgumentBytes.find(index);
+                const auto index = qllmStreamIndex(event.at("index"));
+                if (!index)
+                    return ParseResult::Malformed;
+                const auto found = state->messageArgumentBytes.find(*index);
                 if (found == state->messageArgumentBytes.end())
                     return ParseResult::Malformed;
                 const auto &fragment = delta.at("partial_json").get_ref<const std::string &>();
@@ -2612,8 +2620,14 @@ json QLLMService::buildStreamResponse(const StreamStatePtr &state)
 }
 
 bool QLLMService::extractAssistantMessage(
-    const json &response, json *message, QString *errorMessage, const QLLMResponseLimits &limits)
+    const json               &response,
+    json                     *message,
+    QString                  *errorMessage,
+    const QLLMResponseLimits &limits,
+    QLLMStreamFailure        *failure)
 {
+    if (failure)
+        *failure = QLLMStreamFailure::Other;
     const auto fail = [errorMessage](const QString &error) {
         if (errorMessage != nullptr) {
             *errorMessage = error;
@@ -2644,7 +2658,7 @@ bool QLLMService::extractAssistantMessage(
         || !choices->front().is_object()) {
         return fail(QStringLiteral("Invalid response from LLM"));
     }
-    if (const auto error = finishReasonError(choices->front()); !error.isEmpty())
+    if (const auto error = finishReasonError(choices->front(), failure); !error.isEmpty())
         return fail(error);
     const auto assistant = choices->front().find("message");
     if (assistant == choices->front().end() || !assistant->is_object()) {
@@ -2698,7 +2712,10 @@ bool QLLMService::extractAssistantMessage(
                 || !qllmJsonDepthAllowed(argumentText, limits.maxJsonDepth)) {
                 return fail(QStringLiteral("LLM tool argument limit exceeded"));
             }
-            if (!json::parse(argumentText, nullptr, false).is_object()) {
+            const auto parsed = json::parse(argumentText, nullptr, false);
+            if (!parsed.is_object()) {
+                if (failure && parsed.is_discarded())
+                    *failure = QLLMStreamFailure::IncompleteToolCall;
                 return fail(QStringLiteral("Invalid tool arguments from LLM"));
             }
             hasToolCalls = true;
@@ -2839,8 +2856,10 @@ json QLLMService::sendChatCompletionTo(
             response = QLLMAnthropic::toChatResponse(response);
         else if (endpoint.api == LLMApi::OpenAIResponses)
             response = QLLMResponses::toChatResponse(response, QLLMResponses::replayRoute(endpoint));
-        QString validationError;
-        if (!extractAssistantMessage(response, nullptr, &validationError, endpoint.responseLimits)) {
+        QString           validationError;
+        QLLMStreamFailure failure;
+        if (!extractAssistantMessage(
+                response, nullptr, &validationError, endpoint.responseLimits, &failure)) {
             QSocConsole::warn() << "Endpoint" << endpoint.name
                                 << "returned an invalid chat response";
             if (stopToken.stop_requested()) {
@@ -2848,7 +2867,12 @@ json QLLMService::sendChatCompletionTo(
                     observation->finish(QLLMDiagnostics::Outcome::Cancelled);
                 return {{"error", "Request cancelled"}};
             }
-            json                     error = {{"error", validationError.toStdString()}};
+            json error = {{"error", validationError.toStdString()}};
+            if (failure == QLLMStreamFailure::OutputLimit
+                || failure == QLLMStreamFailure::IncompleteToolCall
+                || (endpoint.api == LLMApi::OpenAIResponses
+                    && response.value("incomplete_reply", false)))
+                error["incomplete_reply"] = true;
             const json::json_pointer finish("/choices/0/finish_reason");
             if (response.contains(finish) && response.at(finish).is_string())
                 error["finish_reason"] = response.at(finish);

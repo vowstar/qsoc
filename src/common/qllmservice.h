@@ -33,7 +33,9 @@ enum class QLLMStreamFailure : std::uint8_t {
     RateLimited,
     Billing,
     ThinkingLoop,
-    EmptyResponse
+    EmptyResponse,
+    OutputLimit,
+    IncompleteToolCall
 };
 
 struct QLLMStreamError
@@ -349,13 +351,16 @@ public slots:
      * @param response Provider response envelope.
      * @param message Receives the validated message when non-null.
      * @param errorMessage Receives a stable, user-facing failure reason when non-null.
+     * @param limits Response size and depth bounds.
+     * @param failure Receives the failure kind for a rejected reply.
      * @return True only when the envelope and every tool call are valid.
      */
     static bool extractAssistantMessage(
         const json               &response,
         json                     *message,
         QString                  *errorMessage = nullptr,
-        const QLLMResponseLimits &limits       = {});
+        const QLLMResponseLimits &limits       = {},
+        QLLMStreamFailure        *failure      = nullptr);
 
     /**
      * @brief Send chat completion with tool definitions (Agent mode)

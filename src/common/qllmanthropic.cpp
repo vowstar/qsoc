@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "common/qllmanthropic.h"
+#include "common/qllmresponselimits.h"
 
 #include <algorithm>
 #include <limits>
@@ -462,17 +463,14 @@ json toChatResponse(const json &reply)
         &error);
     const json content = reply.value("content", json::array());
     for (std::size_t index = 0; content.is_array() && index < content.size(); ++index) {
-        const auto position = static_cast<std::int64_t>(index);
-        const auto status   = decoder.feed(
-            {{"type", "content_block_start"},
-             {"index", position},
-             {"content_block", content[index]}},
+        const auto status = decoder.feed(
+            {{"type", "content_block_start"}, {"index", index}, {"content_block", content[index]}},
             &delta,
             &error);
         if (status == StreamDecoder::Status::Malformed) {
             return {{"error", "Invalid response from LLM"}};
         }
-        decoder.feed({{"type", "content_block_stop"}, {"index", position}}, &delta, &error);
+        decoder.feed({{"type", "content_block_stop"}, {"index", index}}, &delta, &error);
     }
     decoder.feed(
         {{"type", "message_delta"},
@@ -521,12 +519,10 @@ StreamDecoder::Status StreamDecoder::feed(const json &event, Delta *delta, QStri
         return Status::More;
     }
 
-    const auto index = event.find("index");
-    if (index == event.end() || !index->is_number_integer()) {
+    const auto position = qllmStreamIndex(event.value("index", json()));
+    if (!position)
         return Status::Malformed;
-    }
-    const std::int64_t position = index->get<std::int64_t>();
-    started_                    = true;
+    started_ = true;
 
     if (type == "content_block_start") {
         const json source = event.value("content_block", json());
@@ -556,11 +552,11 @@ StreamDecoder::Status StreamDecoder::feed(const json &event, Delta *delta, QStri
             delta->toolId   = QString::fromStdString(block.id);
             delta->toolName = QString::fromStdString(block.name);
         }
-        return blocks_.emplace(position, std::move(block)).second ? Status::More
-                                                                  : Status::Malformed;
+        return blocks_.emplace(*position, std::move(block)).second ? Status::More
+                                                                   : Status::Malformed;
     }
 
-    const auto found = blocks_.find(position);
+    const auto found = blocks_.find(*position);
     if (found == blocks_.end()) {
         return Status::Malformed;
     }

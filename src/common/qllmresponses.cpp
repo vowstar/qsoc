@@ -207,11 +207,12 @@ json toChatResponse(const json &response, const QString &route)
             return {{"error", response.at("error").value("message", "Responses request failed")}};
         if (response.at("status") != "completed") {
             const auto details = response.value("incomplete_details", json());
-            return {
-                {"error",
-                 "Responses request did not complete: "
-                     + (details.is_object() ? details.value("reason", "incomplete")
-                                            : response.at("status").get<std::string>())}};
+            const auto reason  = details.is_object() ? details.value("reason", "incomplete")
+                                                     : response.at("status").get<std::string>();
+            json       error   = {{"error", "Responses request did not complete: " + reason}};
+            if (response.at("status") == "incomplete" && reason == "max_output_tokens")
+                error["incomplete_reply"] = true;
+            return error;
         }
         const auto &items = response.at("output");
         if (items.empty())

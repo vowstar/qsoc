@@ -122,10 +122,10 @@ private:
         json        initialInput;
     };
 
-    std::map<std::int64_t, Block> blocks_;
-    json                          usage_ = json::object();
-    std::string                   stopReason_;
-    bool                          started_ = false;
+    std::map<quint64, Block> blocks_;
+    json                     usage_ = json::object();
+    std::string              stopReason_;
+    bool                     started_ = false;
 };
 
 } // namespace QLLMAnthropic

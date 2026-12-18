@@ -1490,13 +1490,23 @@ private slots:
     {
         QTest::addColumn<bool>("messagesApi");
         QTest::addColumn<QByteArray>("end");
-        QTest::addColumn<bool>("transient");
-        QTest::newRow("responses-eof") << false << QByteArray() << true;
-        QTest::newRow("responses-chat-sentinel") << false << QByteArray("data: [DONE]\n\n") << true;
-        QTest::newRow("messages-chat-sentinel") << true << QByteArray("data: [DONE]\n\n") << true;
+        QTest::addColumn<QLLMStreamFailure>("expected");
+        QTest::newRow("mismatched-output-index")
+            << false
+            << multilineEvent(
+                   {{"type", "response.function_call_arguments.delta"},
+                    {"output_index", quint64{1} << 32},
+                    {"delta", "{}"}},
+                   "\n")
+            << QLLMStreamFailure::Other;
+        QTest::newRow("responses-eof") << false << QByteArray() << QLLMStreamFailure::Transient;
+        QTest::newRow("responses-chat-sentinel")
+            << false << QByteArray("data: [DONE]\n\n") << QLLMStreamFailure::Transient;
+        QTest::newRow("messages-chat-sentinel")
+            << true << QByteArray("data: [DONE]\n\n") << QLLMStreamFailure::Transient;
         QTest::newRow("provider-error")
             << false << multilineEvent({{"type", "error"}, {"message", "unavailable"}}, "\n")
-            << false;
+            << QLLMStreamFailure::Other;
         QTest::newRow("incomplete")
             << false
             << multilineEvent(
@@ -1505,14 +1515,14 @@ private slots:
                      {{"status", "incomplete"},
                       {"incomplete_details", {{"reason", "max_output_tokens"}}}}}},
                    "\n")
-            << false;
+            << QLLMStreamFailure::OutputLimit;
     }
 
     void interruptedProviderStream()
     {
         QFETCH(bool, messagesApi);
         QFETCH(QByteArray, end);
-        QFETCH(bool, transient);
+        QFETCH(QLLMStreamFailure, expected);
         MockHttpServer server;
         QVERIFY(server.listen());
         const json partial
@@ -1538,7 +1548,7 @@ private slots:
         llm.sendChatCompletionStream(json::array(), json::array());
         QVERIFY(waitUntil([&] { return !events.errors.empty() || !events.completed.empty(); }));
         QCOMPARE(events.errors.size(), 1);
-        QCOMPARE(failure, transient ? QLLMStreamFailure::Transient : QLLMStreamFailure::Other);
+        QCOMPARE(failure, expected);
         QVERIFY(events.completed.empty());
     }
 

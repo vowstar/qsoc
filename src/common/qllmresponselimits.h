@@ -4,6 +4,8 @@
 #ifndef QLLMRESPONSELIMITS_H
 #define QLLMRESPONSELIMITS_H
 
+#include <nlohmann/json_fwd.hpp>
+#include <optional>
 #include <string_view>
 #include <QtGlobal>
 
@@ -18,6 +20,7 @@ struct QLLMResponseLimits
     bool valid() const;
 };
 
-bool qllmJsonDepthAllowed(std::string_view source, int limit);
+bool                   qllmJsonDepthAllowed(std::string_view source, int limit);
+std::optional<quint64> qllmStreamIndex(const nlohmann::json &value);
 
 #endif // QLLMRESPONSELIMITS_H
