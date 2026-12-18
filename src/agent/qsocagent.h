@@ -909,7 +909,9 @@ private:
      * slot: pinned into the message history exactly once. */
     QString                              approvedPlan_;
     std::shared_ptr<QSocToolResultStore> toolResultStore_;
-    void                                 appendBoundedToolMessage(
+    BoundedText                          boundTextToBudget(
+        const QString &content, const QString &completion, const QString &toolName, qint64 budget);
+    void appendBoundedToolMessage(
         const QString &id, const QString &content, const QString &state, const QString &toolName);
 
     /* System prompt frozen between rebuild points, and the key that ends it. */

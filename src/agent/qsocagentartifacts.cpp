@@ -303,9 +303,14 @@ QString QSocAgent::queueToolAttachments(const QList<AttachmentSpec> &allAttachme
 QSocAgent::BoundedText QSocAgent::boundText(
     const QString &content, const QString &completion, const QString &toolName)
 {
-    const auto   run    = activeRun_;
-    const qint64 budget = toolResultBudgetTokens();
-    BoundedText  out{content};
+    return boundTextToBudget(content, completion, toolName, toolResultBudgetTokens());
+}
+
+QSocAgent::BoundedText QSocAgent::boundTextToBudget(
+    const QString &content, const QString &completion, const QString &toolName, qint64 budget)
+{
+    const auto  run = activeRun_;
+    BoundedText out{content};
     if (QSocRequestUsage::estimateText(content, tokenCounter()) <= budget)
         return out;
     QString                                       error;
@@ -359,7 +364,7 @@ void QSocAgent::appendBoundedToolMessage(
     const auto    status     = run && run->executingToolStatus ? *run->executingToolStatus
                                                                : QSocTool::classifyResult(content);
     const QString completion = state.isEmpty() ? QSocTool::statusName(status) : state;
-    BoundedText   bounded    = boundText(content, completion, toolName);
+    BoundedText   bounded    = boundTextToBudget(content, completion, toolName, budget);
     json          message
         = {{"role", "tool"},
            {"tool_call_id", id.toStdString()},

@@ -3,6 +3,7 @@
 
 #include "agent/qsoctoolcatalog.h"
 #include "agent/qsocrequestusage.h"
+#include "common/qllmresponselimits.h"
 
 #include <algorithm>
 #include <QCryptographicHash>
@@ -71,30 +72,9 @@ QString stringField(const json &arguments, const char *name)
 
 QString checkDepth(const QByteArray &bytes)
 {
-    int  depth   = 0;
-    bool quoted  = false;
-    bool escaped = false;
-    for (const char character : bytes) {
-        if (quoted) {
-            if (escaped) {
-                escaped = false;
-            } else if (character == '\\') {
-                escaped = true;
-            } else if (character == '"') {
-                quoted = false;
-            }
-            continue;
-        }
-        if (character == '"') {
-            quoted = true;
-        } else if (character == '{' || character == '[') {
-            if (++depth > QSocToolCatalog::argumentDepth) {
-                return QStringLiteral("Error: tool arguments exceed the JSON depth limit");
-            }
-        } else if (character == '}' || character == ']') {
-            --depth;
-        }
-    }
+    const std::string_view text(bytes.constData(), static_cast<std::size_t>(bytes.size()));
+    if (!qllmJsonDepthAllowed(text, QSocToolCatalog::argumentDepth))
+        return QStringLiteral("Error: tool arguments exceed the JSON depth limit");
     return {};
 }
 
