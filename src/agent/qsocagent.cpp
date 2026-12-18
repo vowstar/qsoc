@@ -1165,40 +1165,34 @@ void QSocAgent::startStream(const std::optional<QString> &userQuery, bool restor
     processStreamIteration();
 }
 
-void QSocAgent::handleStreamChunk(const QString &chunk)
+bool QSocAgent::accountStreamChunk(const QString &chunk)
 {
     const ActiveRunPtr run = activeRun_;
     if (!isCurrentRun(run) || run->mode != RunMode::Streaming || run->llm.isNull()
         || sender() != run->llm.data()) {
-        return;
+        return false;
     }
     if (streamMonitor != nullptr) {
         streamMonitor->notifyProgress();
     }
-
-    /* Estimate output tokens from this chunk */
-    int chunkTokens = estimateTokens(chunk);
+    const int chunkTokens = estimateTokens(chunk);
     run->responseTokens += chunkTokens;
     addTokenCount(totalOutputTokens, chunkTokens);
-    streamFinalContent += chunk;
+    return true;
+}
 
+void QSocAgent::handleStreamChunk(const QString &chunk)
+{
+    if (!accountStreamChunk(chunk))
+        return;
+    streamFinalContent += chunk;
     emit contentChunk(chunk);
 }
 
 void QSocAgent::handleReasoningChunk(const QString &chunk)
 {
-    const ActiveRunPtr run = activeRun_;
-    if (!isCurrentRun(run) || run->mode != RunMode::Streaming || run->llm.isNull()
-        || sender() != run->llm.data()) {
-        return;
-    }
-    if (streamMonitor != nullptr) {
-        streamMonitor->notifyProgress();
-    }
-    int chunkTokens = estimateTokens(chunk);
-    run->responseTokens += chunkTokens;
-    addTokenCount(totalOutputTokens, chunkTokens);
-    emit reasoningChunk(chunk);
+    if (accountStreamChunk(chunk))
+        emit reasoningChunk(chunk);
 }
 
 QSocAgent::RetryKind QSocAgent::classifyRetry(const QString &error)

@@ -4208,6 +4208,7 @@ private slots:
         QSocToolRegistry registry;
         QSocAgent        agent(nullptr, &service, &registry, testConfig());
         QSignalSpy       chunks(&agent, &QSocAgent::contentChunk);
+        QSignalSpy       reasoning(&agent, &QSocAgent::reasoningChunk);
         QSignalSpy       aborted(&agent, &QSocAgent::runAborted);
         QSignalSpy       completed(&agent, &QSocAgent::runComplete);
         QSignalSpy       errors(&agent, &QSocAgent::runError);
@@ -4215,8 +4216,11 @@ private slots:
         agent.runStream(QStringLiteral("partial request"));
         QTRY_COMPARE_WITH_TIMEOUT(server.requestCount(), 1, 5000);
         service.streamChunk(QStringLiteral("first "));
+        service.streamReasoningChunk(QStringLiteral("analysis"));
         service.streamChunk(QStringLiteral("second"));
 
+        QCOMPARE(reasoning.count(), 1);
+        QCOMPARE(reasoning.first().first().toString(), QStringLiteral("analysis"));
         QCOMPARE(chunks.count(), 2);
         QCOMPARE(chunks.at(0).at(0).toString(), QStringLiteral("first "));
         QCOMPARE(chunks.at(1).at(0).toString(), QStringLiteral("second"));

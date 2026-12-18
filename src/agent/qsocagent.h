@@ -1311,6 +1311,7 @@ private:
      * @param chunk Content chunk
      */
     void handleStreamChunk(const QString &chunk);
+    bool accountStreamChunk(const QString &chunk);
 
     /**
      * @brief Handle streaming error from LLM
