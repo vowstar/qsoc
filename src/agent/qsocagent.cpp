@@ -1177,8 +1177,7 @@ void QSocAgent::handleStreamChunk(const QString &chunk)
     }
 
     /* Estimate output tokens from this chunk */
-    run->responseTextSeen = run->responseTextSeen || !chunk.trimmed().isEmpty();
-    int chunkTokens       = estimateTokens(chunk);
+    int chunkTokens = estimateTokens(chunk);
     run->responseTokens += chunkTokens;
     addTokenCount(totalOutputTokens, chunkTokens);
     streamFinalContent += chunk;
@@ -1299,13 +1298,19 @@ void QSocAgent::scheduleStreamRetry(
     }
 }
 
+bool QSocAgent::hasResponseText(const ActiveRunPtr &run) const
+{
+    return !QStringView{streamFinalContent}.sliced(run->responseStart).trimmed().isEmpty();
+}
+
 void QSocAgent::retryStreamWithCorrection(
     const ActiveRunPtr &run, const QString &error, bool allowPartialText)
 {
-    if (run->recovery.corrected || (run->responseTextSeen && !allowPartialText)) {
+    if (run->recovery.corrected || (!allowPartialText && hasResponseText(run))) {
         finishStreamRun(run, RunOutcome::Error, error);
         return;
     }
+    streamFinalContent.truncate(run->responseStart);
     run->recovery.corrected = true;
     scheduleStreamRetry(run, error, 0, 1, 1);
 }
@@ -1352,7 +1357,7 @@ void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
         owner->retryStreamWithCorrection(run, error, true);
         return;
     }
-    if (run->responseTextSeen) {
+    if (owner->hasResponseText(run)) {
         owner->finishStreamRun(
             run, RunOutcome::Error, QStringLiteral("Incomplete response: %1").arg(error));
         return;
@@ -1739,8 +1744,8 @@ void QSocAgent::processStreamIteration()
         run->requestSnapshot     = snapshot;
         run->requestGeneration   = owner->requestUsage_.begin(std::move(snapshot));
         addTokenCount(owner->totalInputTokens, inputTokens);
-        run->responseTextSeen = false;
-        run->responseTokens   = 0;
+        run->responseStart  = streamFinalContent.size();
+        run->responseTokens = 0;
         run->llm->sendChatCompletionStream(messagesWithSystem, tools, temperature, effortLevel);
         return;
     }

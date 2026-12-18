@@ -4157,6 +4157,47 @@ private slots:
         QCOMPARE(server.requestCount(), 1);
     }
 
+    void abortAfterCorrectionKeepsOnlyAcceptedAndCurrentText()
+    {
+        MockServer server;
+        QVERIFY(server.listen());
+        SideEffectTool tool;
+        const json     call
+            = {{"content", "accepted "}, {"tool_calls", buildToolCalls({tool.getName()})}};
+        server.enqueueDeltas({call}, QStringLiteral("tool_calls"), true);
+        server.enqueueDeltas({json{{"content", "discarded "}}}, QStringLiteral("length"), true);
+        server.enqueueHeldRequest();
+
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        registry.registerTool(&tool);
+        QSocAgent              parent(nullptr, &service, &registry, testConfig());
+        QSocSubAgentTaskSource tasks;
+        tasks.enableMessaging(&parent);
+        auto config       = testConfig();
+        config.isSubAgent = true;
+        auto      *child  = new QSocAgent(nullptr, &service, &registry, config);
+        const auto first
+            = tasks.registerRun(QStringLiteral("worker"), QStringLiteral("general-purpose"), child);
+        tasks.markCompleted(first, QStringLiteral("ready"));
+        child->setMessages(json::array({{{"role", "user"}, {"content", "run once"}}}));
+        QSignalSpy aborted(child, &QSocAgent::runAborted);
+        QSignalSpy terminal(&tasks, &QSocTaskSource::taskTerminal);
+
+        const auto id = tasks.startFollowup(child);
+        QVERIFY(!id.isEmpty());
+        QTRY_COMPARE_WITH_TIMEOUT(server.requestCount(), 3, 5000);
+        service.streamChunk(QStringLiteral("current"));
+        QVERIFY(tasks.killTask(id));
+        QTRY_COMPARE_WITH_TIMEOUT(terminal.count(), 1, 5000);
+        QCOMPARE(tool.executeCount(), 1);
+        QCOMPARE(aborted.count(), 1);
+        QCOMPARE(terminal.first().at(0).toString(), id);
+        QCOMPARE(terminal.first().at(2).toString(), QStringLiteral("accepted current"));
+        QCOMPARE(aborted.first().first().toString(), QStringLiteral("accepted current"));
+    }
+
     void partialStreamAbortPreservesChunkOrder()
     {
         MockServer server;

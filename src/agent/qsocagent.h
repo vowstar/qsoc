@@ -884,7 +884,7 @@ private:
         StreamRecovery                      recovery;
         QDeadlineTimer                      summaryRetry;
         int                                 transportRetries = 0;
-        bool                                responseTextSeen = false;
+        qsizetype                           responseStart    = 0;
         qint64                              responseTokens   = 0;
         RunMode                             mode             = RunMode::Synchronous;
         std::atomic<StopMode>               stop{StopMode::None};
@@ -1319,6 +1319,7 @@ private:
     void handleStreamError(const QString &error, QLLMStreamError details);
     void scheduleStreamRetry(
         const ActiveRunPtr &run, const QString &error, int delayMs, int attempt, int maxAttempts);
+    bool hasResponseText(const ActiveRunPtr &run) const;
     void retryStreamWithCorrection(
         const ActiveRunPtr &run, const QString &error, bool allowPartialText = false);
 
