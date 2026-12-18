@@ -1345,9 +1345,9 @@ void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
     if (finishAbort()) {
         return;
     }
-    if ((details.kind == QLLMStreamFailure::IncompleteToolCall
-         || details.kind == QLLMStreamFailure::OutputLimit)
-        && owner->agentConfig.maxRetries > 0) {
+    if (!details.usage.empty())
+        owner->requestUsage_.complete(run->requestGeneration, details.usage, false);
+    if (details.incompleteReply() && owner->agentConfig.maxRetries > 0) {
         owner->retryStreamWithCorrection(run, error, true);
         return;
     }
@@ -1994,10 +1994,13 @@ QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run, 
 
     /* Check for errors */
     if (const auto error = response.find("error"); error != response.end() && error->is_string()) {
-        if (response.value("incomplete_reply", false) && agentConfig.maxRetries > 0
-            && !run->recovery.corrected) {
-            run->recovery.corrected = true;
-            return IterationResult::RestartPreparation;
+        if (response.value("incomplete_reply", false)) {
+            if (response.contains("usage"))
+                owner->requestUsage_.complete(run->requestGeneration, response.at("usage"), false);
+            if (agentConfig.maxRetries > 0 && !run->recovery.corrected) {
+                run->recovery.corrected = true;
+                return IterationResult::RestartPreparation;
+            }
         }
         const QString errorMsg = QString::fromStdString(error->get<std::string>());
         QSocConsole::warn() << "LLM error:" << errorMsg;

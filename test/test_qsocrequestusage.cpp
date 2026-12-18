@@ -190,6 +190,22 @@ private slots:
         QCOMPARE(observed.cachedTokens, qint64(0));
     }
 
+    void rejectedReplyDoesNotReplaceTheAnchor()
+    {
+        QSocRequestUsage usage;
+        const auto       initial = request();
+        QVERIFY(usage.complete(usage.begin(initial), {{"prompt_tokens", 150}}));
+        const auto attempt  = usage.begin(initial);
+        const json reported = {{"prompt_tokens", 6000}, {"completion_tokens", 400}};
+        QVERIFY(usage.complete(attempt, reported, false));
+        QVERIFY(!usage.complete(attempt, reported, false));
+        QVERIFY(!usage.complete(usage.begin(initial), json::object(), false));
+        QCOMPARE(usage.observed().requests, quint64(2));
+        QCOMPARE(usage.observed().inputTokens, qint64(6150));
+        QCOMPARE(usage.observed().outputTokens, qint64(400));
+        QCOMPARE(usage.estimateNext(initial), qint64(150));
+    }
+
     void countMismatchKeepsIntegerTolerance()
     {
         constexpr qint64 base      = qint64{1} << 55;

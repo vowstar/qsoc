@@ -142,12 +142,13 @@ public:
         responses_.enqueue({200, QByteArrayLiteral("text/event-stream"), std::move(body)});
     }
 
-    void enqueueStream(const QString &content, const json &usage = json::object())
+    void enqueueStream(
+        const QString &content, const json &usage = json::object(), const char *finish = "stop")
     {
         const json contentChunk = {
             {"choices", json::array({{{"delta", {{"content", content.toStdString()}}}}})}};
         const json finishChunk = {
-            {"choices", json::array({{{"delta", json::object()}, {"finish_reason", "stop"}}})}};
+            {"choices", json::array({{{"delta", json::object()}, {"finish_reason", finish}}})}};
         QByteArray body = QByteArrayLiteral("data: ")
                           + QByteArray::fromStdString(contentChunk.dump())
                           + QByteArrayLiteral("\n\ndata: ")
@@ -163,13 +164,16 @@ public:
         responses_.enqueue({200, QByteArrayLiteral("text/event-stream"), std::move(body)});
     }
 
-    void enqueueCompletion(const QString &content, const json &usage = json::object())
+    void enqueueCompletion(
+        const QString &content, const json &usage = json::object(), const char *finish = nullptr)
     {
         json response = {
             {"choices",
              json::array(
                  {{{"message", {{"role", "assistant"}, {"content", content.toStdString()}}}}})},
         };
+        if (finish)
+            response["choices"][0]["finish_reason"] = finish;
         if (!usage.empty()) {
             response["usage"] = usage;
         }
@@ -2212,6 +2216,48 @@ private slots:
         QVERIFY(toolBatchHasExactlyOneResultPerCall(history, 1));
         QVERIFY(history.dump().find("Preamble") == std::string::npos);
         QVERIFY(history.dump().find("one smaller step") == std::string::npos);
+    }
+
+    void truncatedReplyUsage_data()
+    {
+        QTest::addColumn<bool>("streaming");
+        QTest::newRow("stream") << true;
+        QTest::newRow("sync") << false;
+    }
+
+    void truncatedReplyUsage()
+    {
+        QFETCH(bool, streaming);
+        MockServer server;
+        QVERIFY(server.listen());
+        const json first  = {{"prompt_tokens", 123}, {"completion_tokens", 77}};
+        const json second = {{"prompt_tokens", 150}, {"completion_tokens", 9}};
+        if (streaming) {
+            server.enqueueStream(QStringLiteral("rejected"), first, "length");
+            server.enqueueStream(QStringLiteral("done"), second);
+        } else {
+            server.enqueueCompletion(QStringLiteral("rejected"), first, "length");
+            server.enqueueCompletion(QStringLiteral("done"), second);
+        }
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        QSocAgent        agent(nullptr, &service, &registry, testConfig());
+        if (streaming) {
+            QSignalSpy completed(&agent, &QSocAgent::runComplete);
+            agent.runStream(QStringLiteral("check"));
+            QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 5000);
+        } else {
+            QCOMPARE(agent.run(QStringLiteral("check")), QStringLiteral("done"));
+        }
+        QCOMPARE(server.requestCount(), 2);
+        const auto history = agent.getMessages().dump();
+        QVERIFY(history.find("rejected") == std::string::npos);
+        QVERIFY(history.find("done") != std::string::npos);
+        const auto observed = agent.observedUsage();
+        QCOMPARE(observed.requests, quint64(2));
+        QCOMPARE(observed.inputTokens, qint64(273));
+        QCOMPARE(observed.outputTokens, qint64(86));
     }
 
     void aSecondIncompleteCallStops()

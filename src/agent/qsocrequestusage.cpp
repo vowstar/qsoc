@@ -189,7 +189,7 @@ quint64 QSocRequestUsage::begin(QSocRequestSnapshot request)
     return generation_;
 }
 
-bool QSocRequestUsage::complete(quint64 generation, const json &usage)
+bool QSocRequestUsage::complete(quint64 generation, const json &usage, bool accepted)
 {
     if (!pending_ || pending_->generation != generation) {
         return false;
@@ -229,12 +229,6 @@ bool QSocRequestUsage::complete(quint64 generation, const json &usage)
     if (cached && *cached > *input) {
         cached.reset();
     }
-    /* A server count must match what the same request reports. */
-    const qint64 tolerance = *input / 100 * 3 + *input % 100 * 3 / 100 + 64;
-    if (counted && sameRequest(counted->request, request)
-        && qAbs(counted->inputTokens - *input) > tolerance) {
-        mismatch_ = QSocCountMismatch{counted->inputTokens, *input};
-    }
     observed_.inputTokens += *input;
     observed_.outputTokens += output.value_or(0);
     ++observed_.requests;
@@ -245,6 +239,14 @@ bool QSocRequestUsage::complete(quint64 generation, const json &usage)
         observed_.cachedTokens += *cached;
         observed_.cacheEligibleInputTokens += *input;
         ++observed_.cacheReportedRequests;
+    }
+    if (!accepted)
+        return true;
+    /* A server count must match what the same request reports. */
+    const qint64 tolerance = *input / 100 * 3 + *input % 100 * 3 / 100 + 64;
+    if (counted && sameRequest(counted->request, request)
+        && qAbs(counted->inputTokens - *input) > tolerance) {
+        mismatch_ = QSocCountMismatch{counted->inputTokens, *input};
     }
     if (*input > 0) {
         anchor_ = Anchor{std::move(request), *input};

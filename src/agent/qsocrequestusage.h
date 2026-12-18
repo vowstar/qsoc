@@ -71,9 +71,9 @@ public:
     QSocTokenEstimate          estimate(const QSocRequestSnapshot &request) const;
     qint64                     estimateNext(const QSocRequestSnapshot &request) const;
     quint64                    begin(QSocRequestSnapshot request);
-    bool                       complete(quint64 generation, const nlohmann::json &usage);
-    void                       discardPending();
-    void                       invalidateAnchor();
+    bool complete(quint64 generation, const nlohmann::json &usage, bool accepted = true);
+    void discardPending();
+    void invalidateAnchor();
     /** @brief Anchor on a server count, checked when the same request completes. */
     void                             recordCount(const QSocRequestSnapshot &request, qint64 tokens);
     std::optional<QSocCountMismatch> takeCountMismatch();

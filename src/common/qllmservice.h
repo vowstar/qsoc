@@ -42,6 +42,13 @@ struct QLLMStreamError
 {
     QLLMStreamFailure kind         = QLLMStreamFailure::Other;
     qint64            retryAfterMs = -1;
+    json              usage        = nullptr;
+
+    bool incompleteReply() const
+    {
+        return kind == QLLMStreamFailure::OutputLimit
+               || kind == QLLMStreamFailure::IncompleteToolCall;
+    }
 };
 
 /**

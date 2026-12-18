@@ -1968,9 +1968,9 @@ non-empty stdout line is displayed; ANSI SGR colors are honored. A
 non-zero exit, empty output, or timeout clears the row. Refreshes fire
 at startup, after each turn, and on `/model` or `/effort`, debounced so
 rapid changes run the command once.
-`provider_usage` and `summary_usage` carry the token counts that the provider
-reported for normal and summary requests. A count the provider did not report
-is `null`.
+The cumulative input and output totals include usage received for
+truncated replies, even when qsoc retries. Recovery does not wait for
+a later usage event. Discarded drafts do not increase the context estimate.
 
 The key is read from the user and system configuration layers only. A
 project `.qsoc.yml` cannot supply it: checking out a repository must

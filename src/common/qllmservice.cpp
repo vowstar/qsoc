@@ -1892,6 +1892,10 @@ void QLLMService::consumeStream(const QPointer<QLLMService> &owner, const Stream
     if (!isStreamActive(owner, state)) {
         return;
     }
+    if (state->errorDetails.incompleteReply()) {
+        failStream(owner, state, state->terminalError);
+        return;
+    }
     if (result == ParseResult::TransportError && state->reply) {
         const QString notice = httpBillingNotice(state->reply, state->buffer);
         if (!notice.isEmpty()) {
@@ -1968,9 +1972,13 @@ void QLLMService::failStream(
         && !state->messageArgumentBytes.isEmpty()) {
         state->errorDetails.kind = QLLMStreamFailure::IncompleteToolCall;
     }
+    if (state->errorDetails.incompleteReply()) {
+        state->errorDetails.usage = state->anthropic ? state->anthropic->rawUsage()
+                                                     : std::move(state->usage);
+    }
     stopStreamReply(owner, state);
     if (!owner.isNull()) {
-        emit owner->streamError(capErrorText(error), state->errorDetails);
+        emit owner->streamError(capErrorText(error), std::move(state->errorDetails));
     }
 }
 
@@ -2186,6 +2194,12 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
         return ParseResult::Malformed;
     }
 
+    /* Only consume a usage trailer already buffered after a length marker. */
+    if (state->errorDetails.incompleteReply()) {
+        if (chunk.contains("usage") && chunk["usage"].is_object())
+            state->usage = std::move(chunk["usage"]);
+        return ParseResult::ProviderError;
+    }
     if (state->onlyKeepalives && (!chunk.is_object() || chunk.value("type", json()) != "ping"))
         state->onlyKeepalives = false;
     const auto &payload = chunk.is_object() && chunk.value("type", json()) == "response.failed"
@@ -2242,11 +2256,14 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
                                                                                 : emptyDelta;
 
     if (const auto error = finishReasonError(choice, &state->errorDetails.kind); !error.isEmpty()) {
-        if (state->errorDetails.kind == QLLMStreamFailure::OutputLimit
+        const bool limited = state->errorDetails.kind == QLLMStreamFailure::OutputLimit;
+        if (limited
             && (!state->toolCalls.isEmpty()
                 || (delta.contains("tool_calls") && !delta["tool_calls"].empty())))
             state->errorDetails.kind = QLLMStreamFailure::IncompleteToolCall;
         state->terminalError = error;
+        if (limited && state->usage.empty() && !state->buffer.isEmpty())
+            return ParseResult::NeedMore;
         return ParseResult::ProviderError;
     }
 
@@ -2859,6 +2876,9 @@ json QLLMService::sendChatCompletionTo(
         const auto usage    = response.find("usage");
         if (observation && usage != response.end())
             observation->usage(*usage, anthropic);
+        json originalUsage;
+        if ((anthropic || endpoint.api == LLMApi::OpenAIResponses) && usage != response.end())
+            originalUsage = *usage;
         if (anthropic)
             response = QLLMAnthropic::toChatResponse(response);
         else if (endpoint.api == LLMApi::OpenAIResponses)
@@ -2883,10 +2903,10 @@ json QLLMService::sendChatCompletionTo(
             const json::json_pointer finish("/choices/0/finish_reason");
             if (response.contains(finish) && response.at(finish).is_string())
                 error["finish_reason"] = response.at(finish);
-            const auto usage = response.find("usage");
-            if (usage != response.end() && usage->is_object()) {
-                error["usage"] = *usage;
-            }
+            if (originalUsage.is_object())
+                error["usage"] = std::move(originalUsage);
+            else if (response.contains("usage") && response.at("usage").is_object())
+                error["usage"] = std::move(response["usage"]);
             return error;
         }
         if (stopToken.stop_requested()) {
