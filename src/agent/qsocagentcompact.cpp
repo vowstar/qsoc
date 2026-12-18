@@ -539,9 +539,6 @@ int QSocAgent::performCompaction(bool force, bool manual)
             return 0;
         }
     }
-    for (const auto &reference : artifactReferences(source)) {
-        candidate.artifactRefs.push_back(artifactReferenceJson(reference));
-    }
     qint64 after = QSocRequestUsage::estimateRequest(
         requestWithHistory(request, candidate.candidateMessages));
     if (!current()) {
@@ -605,6 +602,7 @@ int QSocAgent::performCompaction(bool force, bool manual)
             lastCompactionStatus_ = CompactionStatus::Failed;
             return 0;
         }
+        candidate.artifactRefs.push_back(artifactReferenceJson(reference));
     }
     json         removed         = json::array();
     const size_t summarizedCount = summarized ? source.size() - recentTail.size() : 0;
@@ -633,10 +631,11 @@ int QSocAgent::performCompaction(bool force, bool manual)
             QSocConsole::warn() << "Compaction artifact cleanup failed:" << archiveError;
         }
     });
-    candidate.artifactRefs.push_back(artifactReferenceJson(*archive));
+    const json newIndex       = json::array({artifactReferenceJson(*archive)});
+    candidate.artifactRefs.push_back(newIndex.front());
     attachArtifactIndex(
         candidate.candidateMessages,
-        candidate.artifactRefs,
+        summarized ? candidate.artifactRefs : newIndex,
         summarized,
         exposesArtifactReader(request.tools));
     attachFigureGallery(

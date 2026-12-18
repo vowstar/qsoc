@@ -7,6 +7,7 @@
 #include "agent/qsoctool.h"
 #include "agent/tool/qsoctooloutputread.h"
 #include "common/qllmservice.h"
+#include "common/qsocmessageauthority.h"
 #include "qsoc_test.h"
 
 #include <cstdlib>
@@ -842,6 +843,35 @@ private slots:
             QString::fromStdString(second["content"].get<std::string>()),
             QStringLiteral("[output pruned]"));
 
+        delete agent;
+    }
+
+    void testPruningIndexesOnlyTheNewArchive()
+    {
+        QSocAgentConfig config;
+        config.pruneThreshold      = 0.001;
+        config.pruneProtectTokens  = 1;
+        config.pruneMinimumSavings = 10;
+        auto *agent                = createAgent(config);
+        populateWithToolMessages(agent, 3, 4000);
+        const auto turns = agent->getMessages();
+        json       history(turns.begin(), turns.begin() + 3);
+        for (size_t i = 3; i + 1 < turns.size(); i += 2) {
+            history.push_back(turns[i]);
+            history.push_back(turns[i + 1]);
+            agent->setMessages(history);
+            QVERIFY(agent->compactIfNeeded() > 0);
+            history = agent->getMessages();
+        }
+        QString wire;
+        for (const auto &message : history)
+            wire += QString::fromStdString(QSocMessageAuthority::toWire(message).dump());
+        const auto refs = QSocAgent::artifactReferences(history);
+        QCOMPARE(refs.size(), 2);
+        for (const auto &ref : refs) {
+            QCOMPARE(wire.count(ref.id), 1);
+            QVERIFY(agent->toolResultStore()->read(ref.id, 0, 1));
+        }
         delete agent;
     }
 

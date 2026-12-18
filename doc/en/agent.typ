@@ -1355,7 +1355,7 @@ The status bar shows the context use as `[ctx N%]`. In the last 15 points before
 
 Each summary builds on the previous summary. The model is asked to keep each todo item with its ID and latest status, concrete values such as numbers, addresses, names, paths, and commands with their source, each user requirement in its latest form, each added or removed constraint, and each decision with its reason. The summary does not keep every message word for word and can omit details.
 
-qsoc saves the removed messages as read-only artifacts and lists their IDs with the summary. The agent can read them with `tool_output_read` when that tool is allowed. Background memory extraction still reads messages that compaction removed before extraction ran.
+qsoc saves removed messages as read-only artifacts. Each pruning pass lists the new archive ID. A summary lists all referenced artifact IDs. The agent can read them with `tool_output_read` when that tool is allowed. Background memory extraction still reads messages that compaction removed before extraction ran.
 
 qsoc uses the new history only when it is smaller and fits within 90% of the context budget. Otherwise the history stays unchanged. The CLI saves the session before it switches, so `--resume` after an exit finds either the old or the new history. This does not cover power loss.
 
