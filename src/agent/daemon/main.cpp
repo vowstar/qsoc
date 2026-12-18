@@ -119,7 +119,7 @@ int main(int argc, char *argv[])
                                                        : QSocLocalEndpoint::resolve(requestedPath);
 
     QSocAgentDaemon daemon(socketPath, nullptr, memoryPolicy);
-    daemon.setSingleSession(parser.isSet(sessionOption));
+    daemon.setSingleSession(parser.isSet(sessionOption), parentOk);
     QObject::connect(&daemon, &QSocAgentDaemon::connectionCountChanged, [](int count) {
         QSocConsole::debug() << "agentd: connections:" << count;
     });

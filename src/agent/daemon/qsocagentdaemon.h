@@ -100,7 +100,11 @@ public:
      * @details The supervisor schedules SMT tasks and starts one isolated
      *          process for each connection that requests an agent session.
      */
-    void setSingleSession(bool single) { singleSession_ = single; }
+    void setSingleSession(bool single, bool supervised = false)
+    {
+        singleSession_ = single;
+        supervised_    = single && supervised;
+    }
 
     /** Exit code of a session process whose client asked the daemon to stop. */
     static constexpr int stopDaemonExitCode = 3;
@@ -130,6 +134,7 @@ private:
     QHash<qint64, quint64>               sessionOwners_;
     quint64                              nextOwner_     = 0;
     bool                                 singleSession_ = false;
+    bool                                 supervised_    = false;
     bool                                 stopRequested_ = false;
 
     friend class QSocAgentDaemonConnection;

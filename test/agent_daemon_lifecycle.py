@@ -223,16 +223,29 @@ agent:
         self.assertIn(b'Ready', initial)
         return process, master
 
+    def run_events(self, session):
+        path = self.root / '.qsoc/sessions' / (session + '.jsonl')
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        return [row['event'] for row in records if row['type'] == 'run']
+
     def test_detach_during_turn_keeps_daemon_alive(self):
         daemon, path = self.daemon()
-        client = self.client(path)
-        Mock.delay = 0.5
-        client.send('turn', {'input': 'disconnect during request'})
-        time.sleep(0.1)
-        client.socket.close()
-        time.sleep(0.8)
-        self.assertIsNone(daemon.poll())
         other = self.client(path)
+        client = self.client(path)
+        session = client.call('status')['result']['session_id']
+        arrived, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        Mock.gates = [(arrived, release)]
+        client.send('turn', {'input': 'disconnect during request'})
+        self.assertTrue(arrived.wait(5))
+        self.assertTrue(client.call('submit', {'input': 'pending input'})['result']['queued'])
+        client.socket.close()
+        deadline = time.monotonic() + 3
+        while self.run_events(session)[-1] != 'aborted' and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNone(daemon.poll())
+        self.assertEqual(self.run_events(session)[-1], 'aborted')
+        self.assertEqual(len(Mock.requests), 1)
         self.assertIn('result', other.call('status'))
 
     def test_sessions_do_not_wait_for_each_other(self):
@@ -531,6 +544,33 @@ agent:
                                 cwd=self.root, env=self.env, capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(Mock.requests)
+
+    def test_supervisor_socket_loss_keeps_checkpoint(self):
+        path = self.root / 'worker.sock'
+        worker = subprocess.Popen([str(BIN / 'qsoc-agentd'), '--session-worker', '-s', str(path),
+                                   '--parent-pid', str(os.getpid())],
+                                  env=self.env, cwd=self.root, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL)
+        self.processes.append(worker)
+        with worker.stdout:
+            self.assertTrue(select.select([worker.stdout], [], [], 5)[0])
+            self.assertTrue(worker.stdout.readline())
+        client = self.client(path)
+        session = client.call('status')['result']['session_id']
+        arrived, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        Mock.gates = [(arrived, release)]
+        client.send('turn', {'input': 'pending worker prompt'})
+        self.assertTrue(arrived.wait(5))
+        # A dying supervisor can close its sockets before the worker gets the exit notification.
+        client.socket.close()
+        worker.wait(timeout=3)
+        release.set()
+        self.assertEqual(self.run_events(session)[-1], 'checkpoint')
+        _, path = self.daemon()
+        resumed = self.client(path, resume_session_id=session)
+        self.assertEqual(resumed.reply(0)['result']['final_text'], 'MOCKDONE')
+        self.assertEqual(len(Mock.requests), 2)
 
     def test_crash_resume_continues_saved_input_once(self):
         daemon, path = self.daemon()

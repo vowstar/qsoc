@@ -22,6 +22,7 @@
 #include <QScopedValueRollback>
 
 #include <cmath>
+#include <cstdlib>
 #include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QDir>
@@ -98,11 +99,16 @@ public:
         socket_->setReadBufferSize(64 * 1024);
         connect(socket_, &QLocalSocket::readyRead, this, &QSocAgentDaemonConnection::handleReadyRead);
         connect(socket_, &QLocalSocket::disconnected, this, [this]() {
+            // The supervisor can lose its sockets before the parent-death signal arrives.
+            if (daemon_->supervised_ && socket_->error() == QLocalSocket::PeerClosedError)
+                std::_Exit(1);
             disconnected_ = true;
             if (pendingAsk_)
                 pendingAsk_->quit();
-            if (runtime_)
+            if (runtime_) {
+                runtime_->agent()->clearPendingRequests();
                 runtime_->abort();
+            }
             if (dispatchDepth_ == 0)
                 daemon_->removeConnection(this);
         });
@@ -654,6 +660,11 @@ private:
             return;
         }
         if (method == QStringLiteral("shutdown")) {
+            if (daemon_->supervised_) {
+                // The supervisor no longer reads replies after its client disconnects.
+                socket_->abort();
+                return;
+            }
             sendReply(id, {{"bye", true}});
             daemon_->requestStop();
             return;
@@ -1010,10 +1021,8 @@ public:
         disconnect(&process_, nullptr, this, nullptr);
         disconnect(&worker_, nullptr, this, nullptr);
         disconnect(client_, nullptr, this, nullptr);
-        worker_.abort();
         client_->abort();
         if (process_.state() != QProcess::NotRunning) {
-            process_.terminate();
             if (!process_.waitForFinished(1000)) {
                 process_.kill();
                 process_.waitForFinished(1000);
@@ -1040,13 +1049,17 @@ public:
         clientBuffer_.clear();
         workerBuffer_.clear();
         client_->disconnectFromServer();
-        worker_.abort();
         if (process_.state() == QProcess::NotRunning) {
             daemon_->removeProxy(this);
             return;
         }
         connect(&process_, &QProcess::finished, this, [this] { daemon_->removeProxy(this); });
-        process_.terminate();
+        if (workerReady_ && worker_.state() == QLocalSocket::ConnectedState) {
+            worker_.write(QSocIpc::frame(QJsonObject{{"id", 0}, {"method", "shutdown"}}));
+            worker_.flush();
+        } else {
+            process_.terminate();
+        }
         QTimer::singleShot(3000, this, [this] { process_.kill(); });
     }
 
