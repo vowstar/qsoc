@@ -463,12 +463,15 @@ json toChatResponse(const json &reply)
     const json content = reply.value("content", json::array());
     for (std::size_t index = 0; content.is_array() && index < content.size(); ++index) {
         const auto position = static_cast<std::int64_t>(index);
-        decoder.feed(
+        const auto status   = decoder.feed(
             {{"type", "content_block_start"},
              {"index", position},
              {"content_block", content[index]}},
             &delta,
             &error);
+        if (status == StreamDecoder::Status::Malformed) {
+            return {{"error", "Invalid response from LLM"}};
+        }
         decoder.feed({{"type", "content_block_stop"}, {"index", position}}, &delta, &error);
     }
     decoder.feed(
@@ -535,25 +538,26 @@ StreamDecoder::Status StreamDecoder::feed(const json &event, Delta *delta, QStri
         block.text      = stringField(source, block.type == "thinking" ? "thinking" : "text");
         block.signature = stringField(source, "signature");
         block.data      = stringField(source, "data");
-        block.id        = stringField(source, "id");
-        block.name      = stringField(source, "name");
-        if (source.contains("input") && source["input"].is_object()) {
-            block.initialInput = source["input"];
-        }
-        if (block.type == "tool_use" && (block.id.empty() || block.name.empty())) {
-            return Status::Malformed;
-        }
         if (block.type == "text") {
             delta->text = QString::fromStdString(block.text);
         } else if (block.type == "thinking") {
             delta->reasoning = QString::fromStdString(block.text);
         } else if (block.type == "tool_use") {
+            block.id         = stringField(source, "id");
+            block.name       = stringField(source, "name");
+            const auto input = source.find("input");
+            if (block.id.empty() || block.name.empty()
+                || (input != source.end() && !input->is_object())) {
+                return Status::Malformed;
+            }
+            if (input != source.end())
+                block.initialInput = *input;
             delta->tool     = true;
             delta->toolId   = QString::fromStdString(block.id);
             delta->toolName = QString::fromStdString(block.name);
         }
-        blocks_[position] = std::move(block);
-        return Status::More;
+        return blocks_.emplace(position, std::move(block)).second ? Status::More
+                                                                  : Status::Malformed;
     }
 
     const auto found = blocks_.find(position);
@@ -562,9 +566,6 @@ StreamDecoder::Status StreamDecoder::feed(const json &event, Delta *delta, QStri
     }
     Block &block = found->second;
     if (type == "content_block_stop") {
-        if (block.type == "tool_use" && block.input.empty()) {
-            block.input = block.initialInput.dump();
-        }
         return Status::More;
     }
 

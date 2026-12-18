@@ -534,6 +534,21 @@ private slots:
             StreamDecoder::Status::Malformed);
     }
 
+    void streamRejectsAReusedBlockIndex()
+    {
+        StreamDecoder        decoder;
+        StreamDecoder::Delta delta;
+        QString              error;
+        json                 event = {
+            {"type", "content_block_start"},
+            {"index", 0},
+            {"content_block",
+             {{"type", "tool_use"}, {"id", "first"}, {"name", "list"}, {"input", json::object()}}}};
+        QCOMPARE(decoder.feed(event, &delta, &error), StreamDecoder::Status::More);
+        event["content_block"] = {{"type", "text"}, {"text", "done"}};
+        QCOMPARE(decoder.feed(event, &delta, &error), StreamDecoder::Status::Malformed);
+    }
+
     void streamKeepsFailureAndFinalUsage_data()
     {
         QTest::addColumn<QString>("first");
@@ -611,6 +626,25 @@ private slots:
             {{"type", "error"},
              {"error", {{"type", "invalid_request_error"}, {"message", "prompt is too long"}}}});
         QCOMPARE(error["error"].get<std::string>(), std::string("[HTTP 400] prompt is too long"));
+    }
+
+    void syncReplyRejectsMalformedToolUseBatch()
+    {
+        const json valid
+            = {{"type", "tool_use"}, {"id", "first"}, {"name", "list"}, {"input", json::object()}};
+        json invalid  = valid;
+        invalid["id"] = 7;
+        json reply    = {{"content", json::array({valid, invalid})}, {"stop_reason", "tool_use"}};
+        QVERIFY(QLLMAnthropic::toChatResponse(reply).contains("error"));
+
+        invalid["id"]    = "second";
+        invalid["input"] = json::array();
+        reply["content"] = json::array({invalid, valid});
+        QVERIFY(QLLMAnthropic::toChatResponse(reply).contains("error"));
+
+        reply["content"][0].erase("input");
+        QVERIFY(
+            !QLLMService::extractAssistantMessage(QLLMAnthropic::toChatResponse(reply), nullptr));
     }
 
     void agentToolLoopReplaysSignedThinking()

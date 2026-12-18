@@ -119,7 +119,7 @@ private:
         std::string id;
         std::string name;
         std::string input;
-        json        initialInput = json::object();
+        json        initialInput;
     };
 
     std::map<std::int64_t, Block> blocks_;
