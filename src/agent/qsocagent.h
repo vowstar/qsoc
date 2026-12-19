@@ -1148,7 +1148,14 @@ private:
      * @param force Skip threshold check (for manual compact)
      * @return true if pruning saved enough tokens
      */
-    int performCompaction(bool force, bool manual);
+    enum class OverflowAction {
+        None,
+        Retry,
+        Stopped,
+    };
+
+    int            performCompaction(bool force, bool manual);
+    OverflowAction tryCompactOnContextOverflow(const ActiveRunPtr &run, const QString &error);
     /* A non-null fallbackReason turns a failed summary request into a
      * mechanical summary and receives the failure. */
     std::optional<json> summarizeHistory(

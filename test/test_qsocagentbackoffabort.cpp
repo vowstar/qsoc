@@ -1115,6 +1115,48 @@ private slots:
         QCOMPARE(server.requestCount(), shrinks ? 3 : 1);
     }
 
+    void syncContextOverflowCompactsAndRetries_data()
+    {
+        QTest::addColumn<bool>("shrinks");
+        QTest::newRow("committed") << true;
+        QTest::newRow("no-progress") << false;
+    }
+
+    void syncContextOverflowCompactsAndRetries()
+    {
+        QFETCH(bool, shrinks);
+        MockServer server;
+        QVERIFY(server.listen());
+        server.enqueueError(400, QStringLiteral("maximum context length exceeded"));
+        if (shrinks) {
+            server.enqueueCompletion(QStringLiteral("Summary"));
+            server.enqueueCompletion(QStringLiteral("Completed"));
+        }
+        QLLMService service;
+        configureService(service, server);
+        QSocToolRegistry registry;
+        auto             config     = testConfig();
+        config.systemPromptOverride = QStringLiteral("Follow the task.");
+        config.keepRecentMessages   = 1;
+        config.maxRetries           = 0;
+        QSocAgent agent(nullptr, &service, &registry, config);
+        json      history = json::array();
+        for (int index = 0; index < (shrinks ? 8 : 2); ++index) {
+            history.push_back(
+                {{"role", index % 2 ? "assistant" : "user"}, {"content", std::string(2000, 'x')}});
+        }
+        agent.setMessages(history);
+        QSignalSpy    compacted(&agent, &QSocAgent::compacting);
+        const QString reply = agent.run(QStringLiteral("Continue"));
+        if (shrinks) {
+            QCOMPARE(reply, QStringLiteral("Completed"));
+        } else {
+            QVERIFY(reply.startsWith(QStringLiteral("Error:")));
+        }
+        QCOMPARE(compacted.count(), shrinks ? 1 : 0);
+        QCOMPARE(server.requestCount(), shrinks ? 3 : 1);
+    }
+
     void overflowFallsBackWhenTheSummaryFails_data()
     {
         QTest::addColumn<QString>("kind");

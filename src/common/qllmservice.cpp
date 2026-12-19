@@ -401,6 +401,24 @@ QString httpBillingNotice(QNetworkReply *reply, const QByteArray &body)
     return billingNotice(payload.contains("error") ? payload.at("error") : payload, status);
 }
 
+QString formatHttpTransportError(QNetworkReply *reply, const QByteArray &body, int timeoutMs)
+{
+    if (const QString notice = httpBillingNotice(reply, body); !notice.isEmpty()) {
+        return notice;
+    }
+    if (reply->error() == QNetworkReply::OperationCanceledError) {
+        return QStringLiteral("timed out after %1 ms").arg(timeoutMs);
+    }
+    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    QString   error = httpStatus > 0
+                          ? QStringLiteral("[HTTP %1] %2").arg(httpStatus).arg(reply->errorString())
+                          : reply->errorString();
+    if (!body.isEmpty()) {
+        error += QLatin1Char('\n') + QString::fromUtf8(body);
+    }
+    return capErrorText(error);
+}
+
 QString finishReasonError(const json &choice, QLLMStreamFailure *failure = nullptr)
 {
     const auto reason = choice.find("finish_reason");
@@ -2851,11 +2869,7 @@ json QLLMService::sendChatCompletionTo(
         /* Only the wait timer aborts a reply that was not cancelled. */
         if (observation && reply->error() == QNetworkReply::OperationCanceledError)
             observation->finish(QLLMDiagnostics::Outcome::TimedOut);
-        QString error = httpBillingNotice(reply, wait.response->data);
-        if (error.isEmpty())
-            error = reply->error() == QNetworkReply::OperationCanceledError
-                        ? QStringLiteral("timed out after %1 ms").arg(endpoint.timeout)
-                        : reply->errorString();
+        const QString error = formatHttpTransportError(reply, wait.response->data, endpoint.timeout);
         QSocConsole::warn() << "Endpoint" << endpoint.name << "failed:" << error;
         reply->deleteLater();
         if (stopToken.stop_requested()) {

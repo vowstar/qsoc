@@ -1309,6 +1309,55 @@ void QSocAgent::retryStreamWithCorrection(
     scheduleStreamRetry(run, error, 0, 1, 1);
 }
 
+namespace {
+
+bool isContextOverflowError(const QString &error)
+{
+    const bool hasContextPhrase = std::ranges::any_of(
+        std::array{
+            "context_length_exceeded",
+            "maximum context length",
+            "prompt is too long",
+            "exceeds the context window",
+            "model_context_window_exceeded",
+            "context window exceeds limit",
+            "exceeded model token limit"},
+        [&error](const char *phrase) {
+            return error.contains(QLatin1String(phrase), Qt::CaseInsensitive);
+        });
+    const bool isHttp413 = error.startsWith(QStringLiteral("[HTTP 413]"));
+    const bool isHttp400 = error.startsWith(QStringLiteral("[HTTP 400]"));
+    return hasContextPhrase
+           && (isHttp413 || isHttp400 || !error.startsWith(QStringLiteral("[HTTP ")));
+}
+
+} // namespace
+
+QSocAgent::OverflowAction QSocAgent::tryCompactOnContextOverflow(
+    const ActiveRunPtr &run, const QString &error)
+{
+    /* Only explicit context-window errors permit a compaction retry. */
+    static constexpr int maxCompactRetries = 2;
+    if (!isContextOverflowError(error) || run->recovery.compactions >= maxCompactRetries) {
+        return OverflowAction::None;
+    }
+    const QPointer<QSocAgent> owner(this);
+    ++run->recovery.compactions;
+    if (owner->agentConfig.verbose) {
+        emit verboseOutput(QString("[Context overflow %1/%2: preparing a smaller request]")
+                               .arg(run->recovery.compactions)
+                               .arg(maxCompactRetries));
+        if (owner.isNull() || !owner->isCurrentRun(run) || run->stop.load() != StopMode::None) {
+            return OverflowAction::Stopped;
+        }
+    }
+    const int saved = owner->performCompaction(true, false);
+    if (owner.isNull() || !owner->isCurrentRun(run) || run->stop.load() != StopMode::None) {
+        return OverflowAction::Stopped;
+    }
+    return saved > 0 ? OverflowAction::Retry : OverflowAction::None;
+}
+
 void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
 {
     const QPointer<QSocAgent> owner(this);
@@ -1366,42 +1415,15 @@ void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
         return;
     }
 
-    /* Only explicit context-window errors permit a compaction retry. */
-    static constexpr int maxCompactRetries = 2;
-    const bool           hasContextPhrase  = std::ranges::any_of(
-        std::array{
-            "context_length_exceeded",
-            "maximum context length",
-            "prompt is too long",
-            "exceeds the context window",
-            "model_context_window_exceeded",
-            "context window exceeds limit",
-            "exceeded model token limit"},
-        [&error](const char *phrase) {
-            return error.contains(QLatin1String(phrase), Qt::CaseInsensitive);
-        });
-    const bool isHttp413         = error.startsWith("[HTTP 413]");
-    const bool isHttp400         = error.startsWith("[HTTP 400]");
-    const bool isContextOverflow = hasContextPhrase
-                                   && (isHttp413 || isHttp400 || !error.startsWith("[HTTP "));
-    if (isContextOverflow && run->recovery.compactions < maxCompactRetries) {
-        ++run->recovery.compactions;
-        if (owner->agentConfig.verbose) {
-            emit verboseOutput(QString("[Context overflow %1/%2: preparing a smaller request]")
-                                   .arg(run->recovery.compactions)
-                                   .arg(maxCompactRetries));
-            if (finishAbort()) {
-                return;
-            }
-        }
-        const int saved = owner->performCompaction(true, false);
-        if (finishAbort()) {
-            return;
-        }
-        if (saved > 0) {
-            owner->processStreamIteration();
-            return;
-        }
+    switch (owner->tryCompactOnContextOverflow(run, error)) {
+    case OverflowAction::Retry:
+        owner->processStreamIteration();
+        return;
+    case OverflowAction::Stopped:
+        finishAbort();
+        return;
+    case OverflowAction::None:
+        break;
     }
 
     const RetryKind kind = details.kind == QLLMStreamFailure::RateLimited ? RetryKind::RateLimited
@@ -2003,6 +2025,20 @@ QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run, 
             return IterationResult::RestartPreparation;
         }
         const QString errorMsg = QString::fromStdString(error->get<std::string>());
+        switch (owner->tryCompactOnContextOverflow(run, errorMsg)) {
+        case OverflowAction::Retry:
+            return IterationResult::RestartPreparation;
+        case OverflowAction::Stopped:
+            if (owner.isNull() || !owner->isCurrentRun(run)) {
+                return IterationResult::Stopped;
+            }
+            if (const auto result = checkpointPreparation()) {
+                return *result;
+            }
+            return IterationResult::Stopped;
+        case OverflowAction::None:
+            break;
+        }
         QSocConsole::warn() << "LLM error:" << errorMsg;
         finalText = QStringLiteral("Error: %1").arg(errorMsg);
         return IterationResult::Error;
