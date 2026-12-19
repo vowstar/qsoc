@@ -72,6 +72,42 @@ private slots:
         QCOMPARE(QSocIpc::decode(pending, message, 8192), QSocIpc::DecodeResult::Complete);
         QCOMPARE(message, value);
     }
+
+    void takeFrameAndPayloadEnforceHeaderBoundaries()
+    {
+        const QByteArray first  = QSocIpc::frame(QJsonObject{{"id", 1}});
+        const QByteArray second = QSocIpc::frame(QJsonObject{{"id", 2}});
+        const QByteArray wire   = first + second;
+
+        QByteArray        pending;
+        QList<QByteArray> rawFrames;
+        for (char byte : wire) {
+            pending.append(byte);
+            QByteArray raw;
+            const auto state = QSocIpc::takeFrame(pending, raw);
+            QVERIFY(state != QSocIpc::DecodeResult::Invalid);
+            if (state == QSocIpc::DecodeResult::Complete)
+                rawFrames.append(raw);
+        }
+        QCOMPARE(rawFrames, QList<QByteArray>({first, second}));
+        QVERIFY(pending.isEmpty());
+
+        for (const QByteArray &bad :
+             {QByteArray("00000000"), QByteArray("ffffffff"), QByteArray("0000000g")}) {
+            QByteArray buffer = bad;
+            QByteArray out;
+            QString    error;
+            QCOMPARE(QSocIpc::takeFrame(buffer, out, 4096, &error), QSocIpc::DecodeResult::Invalid);
+            QVERIFY(!error.isEmpty());
+            buffer = bad;
+            QCOMPARE(QSocIpc::takePayload(buffer, out, 4096, &error), QSocIpc::DecodeResult::Invalid);
+        }
+
+        QByteArray shortHeader("0000");
+        QByteArray out;
+        QCOMPARE(QSocIpc::takeFrame(shortHeader, out), QSocIpc::DecodeResult::Incomplete);
+        QCOMPARE(QSocIpc::takePayload(shortHeader, out), QSocIpc::DecodeResult::Incomplete);
+    }
 };
 
 } // namespace

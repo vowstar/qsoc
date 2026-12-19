@@ -873,6 +873,12 @@ private slots:
 
         const QString socketPath = QDir(fixture.path()).filePath(QStringLiteral("d.sock"));
         QProcess      daemon;
+        const auto    stopDaemon = qScopeGuard([&daemon]() {
+            if (daemon.state() != QProcess::NotRunning) {
+                daemon.kill();
+                daemon.waitForFinished(5000);
+            }
+        });
         daemon.setProcessEnvironment(isolatedEnvironment(fixture.path()));
         daemon.start(m_daemonPath, {QStringLiteral("-s"), socketPath});
         QVERIFY(daemon.waitForStarted(5000));
@@ -1017,6 +1023,174 @@ private slots:
 
         client.send({{"id", 6}, {"method", QStringLiteral("shutdown")}});
         QVERIFY(!client.waitForReply(6).isEmpty());
+        QVERIFY(daemon.waitForFinished(5000));
+    }
+
+    void testStreamingPassthroughSplitAndCoalescedFrames()
+    {
+        QStringList expectedChunks;
+        for (int i = 0; i < 40; ++i) {
+            expectedChunks.append(QStringLiteral("片段%1🚀|").arg(i));
+        }
+        /* Larger than the 64 KiB socket read buffer so the proxy must reassemble split reads. */
+        expectedChunks.append(QString(100 * 1024, QLatin1Char('A')));
+        expectedChunks.append(QStringLiteral("尾声"));
+        const QString expectedText = expectedChunks.join(QString());
+
+        QByteArray sseBody;
+        for (const QString &piece : expectedChunks) {
+            const json chunk
+                = {{"id", "1"},
+                   {"object", "chat.completion.chunk"},
+                   {"choices",
+                    json::array({{{"index", 0}, {"delta", {{"content", piece.toStdString()}}}}})}};
+            sseBody += "data: " + QByteArray::fromStdString(chunk.dump()) + "\n\n";
+        }
+        sseBody += "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\","
+                   "\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+                   "data: [DONE]\n\n";
+
+        QTcpServer server;
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [&server, sseBody]() {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                auto buffer = std::make_shared<QByteArray>();
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket, buffer, sseBody]() {
+                    buffer->append(socket->readAll());
+                    const int headerEnd = buffer->indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QByteArray header = buffer->left(headerEnd);
+                    int              cl     = 0;
+                    for (const QByteArray &line : header.split('\n')) {
+                        if (line.toLower().startsWith("content-length:"))
+                            cl = line.mid(15).trimmed().toInt();
+                    }
+                    if (buffer->size() < headerEnd + 4 + cl)
+                        return;
+                    const QByteArray response
+                        = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                          "Content-Length: "
+                          + QByteArray::number(sseBody.size()) + "\r\nConnection: close\r\n\r\n"
+                          + sseBody;
+                    socket->write(response);
+                    socket->flush();
+                    QObject::connect(
+                        socket,
+                        &QTcpSocket::bytesWritten,
+                        socket,
+                        [socket](qint64 written) {
+                            if (socket->bytesToWrite() == 0 && written > 0)
+                                socket->disconnectFromHost();
+                        },
+                        Qt::QueuedConnection);
+                });
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+            }
+        });
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+
+        QTemporaryDir fixture(QDir::tempPath() + QStringLiteral("/agentd_stream_XXXXXX"));
+        QVERIFY(fixture.isValid());
+        const QString project = QDir(fixture.path()).filePath(QStringLiteral("project"));
+        QVERIFY(QDir().mkpath(project));
+        const QString cfgDir = QDir(fixture.path()).filePath(QStringLiteral("config/qsoc"));
+        QVERIFY(QDir().mkpath(cfgDir));
+        QFile cfg(QDir(cfgDir).filePath(QStringLiteral("qsoc.yml")));
+        QVERIFY(cfg.open(QIODevice::WriteOnly | QIODevice::Text));
+        cfg.write(QStringLiteral(
+                      "llm:\n"
+                      "  model: mock\n"
+                      "  models:\n"
+                      "    mock:\n"
+                      "      name: Mock\n"
+                      "      model: mock-model\n"
+                      "      url: http://127.0.0.1:%1/v1/chat/completions\n"
+                      "      key: placeholder\n"
+                      "      timeout: 10000\n"
+                      "      context: 65536\n"
+                      "      max_output_tokens: 4096\n"
+                      "agent:\n"
+                      "  predict_input: false\n"
+                      "  session_title: false\n"
+                      "  away_summary: false\n"
+                      "  memory_extract: false\n"
+                      "  memory_dream: false\n"
+                      "proxy:\n"
+                      "  type: none\n")
+                      .arg(server.serverPort())
+                      .toUtf8());
+        cfg.close();
+
+        const QString socketPath = QDir(fixture.path()).filePath(QStringLiteral("d.sock"));
+        QProcess      daemon;
+        const auto    stopDaemon = qScopeGuard([&daemon]() {
+            if (daemon.state() != QProcess::NotRunning) {
+                daemon.kill();
+                daemon.waitForFinished(5000);
+            }
+        });
+        daemon.setProcessEnvironment(isolatedEnvironment(fixture.path()));
+        daemon.start(m_daemonPath, {QStringLiteral("-s"), socketPath});
+        QVERIFY(daemon.waitForStarted(5000));
+        QVERIFY(waitForSocket(socketPath, 5000));
+
+        DaemonClient client(socketPath);
+        QVERIFY(client.connected());
+        QVERIFY(!client.receiveWithEvents().isEmpty());
+
+        client.send(
+            {{"id", 1},
+             {"method", QStringLiteral("open")},
+             {"params", QJsonObject{{"project_directory", project}, {"streaming", true}}}});
+        QJsonObject openReply;
+        for (int round = 0; round < 100; ++round) {
+            const QJsonObject frameObj = client.receiveWithEvents();
+            QVERIFY2(!frameObj.isEmpty(), qPrintable(client.error()));
+            if (frameObj.value(QStringLiteral("id")).toInt() == 1) {
+                openReply = frameObj;
+                break;
+            }
+        }
+        QVERIFY(openReply.value(QStringLiteral("result"))
+                    .toObject()
+                    .value(QStringLiteral("ok"))
+                    .toBool());
+
+        client.send(
+            {{"id", 2},
+             {"method", QStringLiteral("turn")},
+             {"params", QJsonObject{{"input", QStringLiteral("stream burst")}}}});
+        QString     streamed;
+        int         chunkEvents = 0;
+        QJsonObject turnReply;
+        for (int round = 0; round < 500; ++round) {
+            const QJsonObject frameObj = client.receiveWithEvents();
+            QVERIFY2(!frameObj.isEmpty(), qPrintable(client.error()));
+            if (frameObj.contains(QStringLiteral("event"))) {
+                const QJsonObject event = frameObj.value(QStringLiteral("event")).toObject();
+                if (event.value(QStringLiteral("kind")).toString()
+                    == QStringLiteral("content_chunk")) {
+                    streamed += event.value(QStringLiteral("text")).toString();
+                    ++chunkEvents;
+                }
+                continue;
+            }
+            if (frameObj.value(QStringLiteral("id")).toInt() == 2) {
+                turnReply = frameObj;
+                break;
+            }
+        }
+        QVERIFY(chunkEvents >= expectedChunks.size());
+        QCOMPARE(streamed, expectedText);
+        QCOMPARE(
+            turnReply.value(QStringLiteral("result"))
+                .toObject()
+                .value(QStringLiteral("final_text"))
+                .toString(),
+            expectedText);
+
+        client.send({{"id", 3}, {"method", QStringLiteral("shutdown")}});
+        QVERIFY(!client.waitForReply(3).isEmpty());
         QVERIFY(daemon.waitForFinished(5000));
     }
 

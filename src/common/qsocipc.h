@@ -43,8 +43,12 @@ inline int payloadLength(const QByteArray &buffer, int limit = maxPayloadBytes)
                : -1;
 }
 
-inline DecodeResult decode(
-    QByteArray &buffer, QJsonObject &message, int limit = maxPayloadBytes, QString *error = nullptr)
+inline DecodeResult takeBytes(
+    QByteArray &buffer,
+    QByteArray &out,
+    bool        includeHeader,
+    int         limit = maxPayloadBytes,
+    QString    *error = nullptr)
 {
     const int length = payloadLength(buffer, limit);
     if (length < 0) {
@@ -54,15 +58,38 @@ inline DecodeResult decode(
     }
     if (length == 0 || buffer.size() - headerBytes < length)
         return DecodeResult::Incomplete;
+    out = includeHeader ? buffer.first(headerBytes + length) : buffer.mid(headerBytes, length);
+    buffer.remove(0, headerBytes + length);
+    return DecodeResult::Complete;
+}
+
+inline DecodeResult takePayload(
+    QByteArray &buffer, QByteArray &payload, int limit = maxPayloadBytes, QString *error = nullptr)
+{
+    return takeBytes(buffer, payload, false, limit, error);
+}
+
+inline DecodeResult takeFrame(
+    QByteArray &buffer, QByteArray &rawFrame, int limit = maxPayloadBytes, QString *error = nullptr)
+{
+    return takeBytes(buffer, rawFrame, true, limit, error);
+}
+
+inline DecodeResult decode(
+    QByteArray &buffer, QJsonObject &message, int limit = maxPayloadBytes, QString *error = nullptr)
+{
+    QByteArray payload;
+    const auto state = takePayload(buffer, payload, limit, error);
+    if (state != DecodeResult::Complete)
+        return state;
     QJsonParseError parseError;
-    const auto document = QJsonDocument::fromJson(buffer.mid(headerBytes, length), &parseError);
+    const auto      document = QJsonDocument::fromJson(payload, &parseError);
     if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
         if (error)
             *error = QStringLiteral("Invalid IPC JSON object");
         return DecodeResult::Invalid;
     }
     message = document.object();
-    buffer.remove(0, headerBytes + length);
     return DecodeResult::Complete;
 }
 

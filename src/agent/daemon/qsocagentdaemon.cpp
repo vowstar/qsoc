@@ -135,19 +135,15 @@ private slots:
     {
         for (int count = 0; count < 16; ++count) {
             buffer_.append(socket_->read(QSocIpc::maxPayloadBytes + kHeaderBytes - buffer_.size()));
-            if (buffer_.size() < kHeaderBytes) {
-                return;
-            }
-            const int length = QSocAgentProtocol::payloadLength(buffer_);
-            if (length < 0) {
+            QByteArray payload;
+            const auto state = QSocIpc::takePayload(buffer_, payload);
+            if (state == QSocIpc::DecodeResult::Invalid) {
                 socket_->disconnectFromServer();
                 return;
             }
-            if (buffer_.size() < kHeaderBytes + length) {
+            if (state == QSocIpc::DecodeResult::Incomplete) {
                 return;
             }
-            const QByteArray payload = buffer_.mid(kHeaderBytes, length);
-            buffer_.remove(0, kHeaderBytes + length);
             if (pendingFrames_ >= 64 || pendingBytes_ + payload.size() > QSocIpc::maxPayloadBytes) {
                 socket_->abort();
                 return;
@@ -211,10 +207,8 @@ private:
         json wire = event.toJson();
         if (busy_ && (event.kind == Kind::Status || event.kind == Kind::UserMessage))
             wire["json"]["operation"] = operation_;
-        QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(wire.dump()));
-        QJsonObject   envelope;
-        envelope.insert(QStringLiteral("event"), doc.object());
-        sendJson(QJsonDocument(envelope).toJson(QJsonDocument::Compact));
+        const json envelope = {{"event", std::move(wire)}};
+        sendJson(QByteArray::fromStdString(envelope.dump()));
     }
 
     QJsonObject snapshot(bool transcript = false) const
@@ -1265,15 +1259,15 @@ private:
                 finish();
                 return;
             }
-            QJsonObject message;
-            const auto  decoded = QSocIpc::decode(workerBuffer_, message);
-            if (decoded == QSocIpc::DecodeResult::Invalid) {
-                finish();
-                return;
-            }
-            if (decoded == QSocIpc::DecodeResult::Incomplete)
-                return;
             if (!workerReady_) {
+                QJsonObject message;
+                const auto  decoded = QSocIpc::decode(workerBuffer_, message);
+                if (decoded == QSocIpc::DecodeResult::Invalid) {
+                    finish();
+                    return;
+                }
+                if (decoded == QSocIpc::DecodeResult::Incomplete)
+                    return;
                 if (message.value("daemon") != "qsoc-agentd"
                     || message.value("protocol").toInt() != QSocAgentProtocol::version) {
                     finish();
@@ -1285,7 +1279,15 @@ private:
                     write(&worker_, pending);
                 }
             } else {
-                write(client_, QSocIpc::frame(message));
+                QByteArray rawFrame;
+                const auto state = QSocIpc::takeFrame(workerBuffer_, rawFrame);
+                if (state == QSocIpc::DecodeResult::Invalid) {
+                    finish();
+                    return;
+                }
+                if (state == QSocIpc::DecodeResult::Incomplete)
+                    return;
+                write(client_, rawFrame);
             }
             if (finished_)
                 return;
