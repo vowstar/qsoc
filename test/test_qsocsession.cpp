@@ -1358,6 +1358,122 @@ private slots:
         QCOMPARE(restored.size(), json::size_type(1));
         QCOMPARE(restored[0]["content"].get<std::string>(), std::string("preserved"));
     }
+
+    void testHistoryDigestMatchesFullDumpByteForByte()
+    {
+        const QList<json> cases = {
+            json::array(),
+            json::array({{{"role", "user"}, {"content", "hello 世界 🚀"}}}),
+            json::array(
+                {{{"role", "user"}, {"content", "check"}},
+                 {{"role", "assistant"}, {"content", nullptr}},
+                 {{"role", "assistant"}, {"content", "legacy"}, {"tool_calls", nullptr}},
+                 {{"role", "assistant"},
+                  {"content", nullptr},
+                  {"tool_calls",
+                   json::array(
+                       {{{"id", "call_1"},
+                         {"type", "function"},
+                         {"function",
+                          {{"name", "read_file"}, {"arguments", "{\"path\":\"a\"}"}}}}})}},
+                 {{"role", "tool"}, {"tool_call_id", "call_1"}, {"content", "中文内容\nline2"}}}),
+        };
+        for (const json &messages : cases) {
+            json reference = messages;
+            for (auto &msg : reference) {
+                if (msg.is_object() && msg.contains("role") && msg["role"] == "assistant"
+                    && msg.contains("content") && msg["content"].is_null()
+                    && !msg.contains("tool_calls")) {
+                    msg["content"] = "";
+                }
+            }
+            const QString expected = QString::fromLatin1(
+                QCryptographicHash::hash(
+                    QByteArray::fromStdString(reference.dump()), QCryptographicHash::Sha256)
+                    .toHex());
+            QCOMPARE(QSocSession::historyDigest(messages), expected);
+        }
+    }
+
+    void testLoadMessagesMultiSnapshotUtf8LegacyAndTornTail()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        const QString id   = QSocSession::generateId();
+        const QString path = QDir(QSocSession::sessionsDir(tempDir.path())).filePath(id + ".jsonl");
+        QSocSession   session(id, path);
+
+        QVERIFY(
+            session.appendMeta(QStringLiteral("created"), QStringLiteral("2026-12-19T00:00:00Z")));
+        for (int i = 0; i < 8; ++i) {
+            QVERIFY(session.appendMessage(
+                {{"role", "user"}, {"content", "pre-compaction-" + std::to_string(i)}}));
+        }
+        QVERIFY(session.appendSnapshot(
+            json::array({{{"role", "user"}, {"content", "first-snapshot"}}})));
+        QVERIFY(session.appendMessage({{"role", "assistant"}, {"content", "between-snapshots"}}));
+
+        const json secondSnapshot = json::array(
+            {{{"role", "user"}, {"content", "摘要：第二轮压缩 🚀"}},
+             {{"role", "assistant"}, {"content", nullptr}},
+             {{"role", "assistant"}, {"content", "旧格式正文"}, {"tool_calls", nullptr}}});
+        QVERIFY(session.appendSnapshot(secondSnapshot));
+        QVERIFY(session.appendMessage({{"role", "user"}, {"content", "后续请求 中文"}}));
+
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::Append));
+        /* CRLF + \u-escaped key/value with decoy "type":"foo" + invalid & torn snapshots. */
+        const QByteArray raw
+            = "{\"type\":\"\\u006dessage\",\"ts\":\"2026-12-19T00:01:00Z\",\"role\":\"assistant\","
+              "\"content\":\"escaped-type-reply\"}\r\n"
+              "{\"\\u0074ype\":\"\\u006dessage\",\"ts\":\"2026-12-19T00:01:30Z\",\"role\":\"user\","
+              "\"content\":\"decoy \\\"type\\\":\\\"foo\\\"\"}\n"
+              "{\"type\":\"snapshot\",\"ts\":\"2026-12-19T00:02:00Z\",\"messages\":\"not-array\"}\n"
+              "{\"type\":\"snapshot\",\"messages\":[{\"role\":\"user\"";
+        QCOMPARE(file.write(raw), qint64(raw.size()));
+        file.close();
+
+        const json restored = QSocSession::loadMessages(path);
+        QCOMPARE(restored.size(), json::size_type(6));
+        QCOMPARE(restored[0]["content"].get<std::string>(), std::string("摘要：第二轮压缩 🚀"));
+        QCOMPARE(restored[1]["content"].get<std::string>(), std::string());
+        QCOMPARE(restored[2]["content"].get<std::string>(), std::string("旧格式正文"));
+        QVERIFY(restored[2].contains("tool_calls") && restored[2]["tool_calls"].is_null());
+        QCOMPARE(restored[3]["content"].get<std::string>(), std::string("后续请求 中文"));
+        QCOMPARE(restored[4]["content"].get<std::string>(), std::string("escaped-type-reply"));
+        QCOMPARE(restored[5]["content"].get<std::string>(), std::string("decoy \"type\":\"foo\""));
+    }
+
+    void testReadMetasSkipsLargeMessagesAndHandlesEscapedType()
+    {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        const QString id   = QSocSession::generateId();
+        const QString path = QDir(QSocSession::sessionsDir(tempDir.path())).filePath(id + ".jsonl");
+        QSocSession   session(id, path);
+
+        QVERIFY(session.appendMeta(QStringLiteral("title"), QStringLiteral("初版标题")));
+        const std::string bigBody(65536, 'x');
+        QVERIFY(session.appendMessage(
+            {{"role", "user"}, {"content", "mentions \"meta\" and \\u006deta " + bigBody}}));
+        QVERIFY(session.appendMeta(QStringLiteral("auto_title"), QStringLiteral("自动标题")));
+
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::Append));
+        const QByteArray escapedMeta = "{\"type\":\"\\u006deta\",\"ts\":\"2026-12-19T00:01:00Z\","
+                                       "\"key\":\"title\",\"value\":\"终版标题\"}\r\n";
+        QCOMPARE(file.write(escapedMeta), qint64(escapedMeta.size()));
+        file.close();
+
+        const auto metas = QSocSession::readMetas(
+            path, {QStringLiteral("title"), QStringLiteral("auto_title"), QStringLiteral("absent")});
+        QCOMPARE(metas.value(QStringLiteral("title")), QStringLiteral("终版标题"));
+        QCOMPARE(metas.value(QStringLiteral("auto_title")), QStringLiteral("自动标题"));
+        QVERIFY(!metas.contains(QStringLiteral("absent")));
+        QCOMPARE(QSocSession::readMeta(path, QStringLiteral("title")), QStringLiteral("终版标题"));
+    }
 };
 
 } // namespace

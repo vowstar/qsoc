@@ -161,6 +161,19 @@ private slots:
         auto different                                          = initial;
         different.tools[0]["function"]["parameters"]["minimum"] = 1.0;
         QCOMPARE(usage.estimateNext(different), QSocRequestUsage::estimateRequest(different));
+
+        /* Signed vs unsigned integer serialize identically and keep the anchor. */
+        auto sameInt                                          = initial;
+        sameInt.tools[0]["function"]["parameters"]["minimum"] = quint64{1};
+        QCOMPARE(usage.estimateNext(sameInt), qint64(2000));
+
+        /* Negative zero differs on the wire from positive zero. */
+        auto zeroFloat                                          = request();
+        zeroFloat.tools[0]["function"]["parameters"]["minimum"] = 0.0;
+        QVERIFY(usage.complete(usage.begin(zeroFloat), {{"prompt_tokens", 2500}}));
+        auto negZero                                          = zeroFloat;
+        negZero.tools[0]["function"]["parameters"]["minimum"] = -0.0;
+        QCOMPARE(usage.estimateNext(negZero), QSocRequestUsage::estimateRequest(negZero));
     }
 
     void generationsAndMissingCacheAreNotRecounted()

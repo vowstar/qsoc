@@ -2405,8 +2405,10 @@ void QSocAgentRuntime::maybeGenerateSessionTitle()
         return;
     }
     const QString path = d->currentSession->filePath();
-    if (!QSocSession::readMeta(path, QStringLiteral("title")).isEmpty()
-        || !QSocSession::readMeta(path, QStringLiteral("auto_title")).isEmpty()) {
+    const auto    titles
+        = QSocSession::readMetas(path, {QStringLiteral("title"), QStringLiteral("auto_title")});
+    if (!titles.value(QStringLiteral("title")).isEmpty()
+        || !titles.value(QStringLiteral("auto_title")).isEmpty()) {
         d->titleGenerated = true; /* already titled */
         return;
     }

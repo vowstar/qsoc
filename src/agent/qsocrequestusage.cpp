@@ -81,11 +81,48 @@ qint64 messageTokens(
     }
     return total;
 }
+bool exactJsonEqual(const json &lhs, const json &rhs)
+{
+    if (lhs.is_number_float() != rhs.is_number_float()) {
+        return false;
+    }
+    if (lhs.is_number_float()) {
+        const double leftValue  = lhs.get<double>();
+        const double rightValue = rhs.get<double>();
+        return leftValue == rightValue && std::signbit(leftValue) == std::signbit(rightValue);
+    }
+    if (lhs.is_array() && rhs.is_array()) {
+        if (lhs.size() != rhs.size()) {
+            return false;
+        }
+        for (json::size_type i = 0; i < lhs.size(); ++i) {
+            if (!exactJsonEqual(lhs[i], rhs[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (lhs.is_object() && rhs.is_object()) {
+        if (lhs.size() != rhs.size()) {
+            return false;
+        }
+        auto lit = lhs.cbegin();
+        auto rit = rhs.cbegin();
+        for (; lit != lhs.cend(); ++lit, ++rit) {
+            if (lit.key() != rit.key() || !exactJsonEqual(lit.value(), rit.value())) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return lhs == rhs;
+}
+
 bool sameRequest(const QSocRequestSnapshot &left, const QSocRequestSnapshot &right)
 {
     return left.route == right.route && left.effort == right.effort
-           && left.imageTokens == right.imageTokens && left.tools.dump() == right.tools.dump()
-           && left.messages.dump() == right.messages.dump();
+           && left.imageTokens == right.imageTokens && exactJsonEqual(left.tools, right.tools)
+           && exactJsonEqual(left.messages, right.messages);
 }
 } // namespace
 
@@ -156,7 +193,7 @@ QSocTokenEstimate QSocRequestUsage::estimate(const QSocRequestSnapshot &request)
     };
     if (!anchor_ || anchor_->request.route != request.route
         || anchor_->request.effort != request.effort
-        || anchor_->request.tools.dump() != request.tools.dump()
+        || !exactJsonEqual(anchor_->request.tools, request.tools)
         || anchor_->request.imageTokens != request.imageTokens
         || !anchor_->request.messages.is_array() || !request.messages.is_array()
         || anchor_->request.messages.size() > request.messages.size()) {
@@ -164,7 +201,7 @@ QSocTokenEstimate QSocRequestUsage::estimate(const QSocRequestSnapshot &request)
     }
     const auto &prefix = anchor_->request.messages;
     for (json::size_type i = 0; i < prefix.size(); ++i) {
-        if (prefix[i].dump() != request.messages[i].dump()) {
+        if (!exactJsonEqual(prefix[i], request.messages[i])) {
             return local();
         }
     }

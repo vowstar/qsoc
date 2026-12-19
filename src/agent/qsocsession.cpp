@@ -15,7 +15,6 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
-#include <QTextStream>
 #include <QUuid>
 
 #include <algorithm>
@@ -101,6 +100,20 @@ bool ensureSessionDir(const QString &filePath)
     }
     ensureSessionIgnore(parent);
     return true;
+}
+
+nlohmann::json messageEnvelope(const nlohmann::json &message)
+{
+    nlohmann::json line;
+    line["type"] = "message";
+    line["ts"]   = isoNow().toStdString();
+    /* Merge user message fields directly so loaders can pass each line
+     * straight through to the agent's chat array after stripping the
+     * type/ts envelope. */
+    for (auto it = message.begin(); it != message.end(); ++it) {
+        line[it.key()] = it.value();
+    }
+    return line;
 }
 
 bool appendJsonLine(const QString &filePath, const nlohmann::json &line)
@@ -242,13 +255,30 @@ bool parseRunContext(const nlohmann::json &line, QSocSession::RunRecord *record)
     return validRunContext(*record);
 }
 
+bool messageNeedsSanitize(const nlohmann::json &message)
+{
+    return message.is_object() && message.contains("role") && message["role"] == "assistant"
+           && message.contains("content") && message["content"].is_null()
+           && !message.contains("tool_calls");
+}
+
 void sanitizeLoadedMessage(nlohmann::json *message)
 {
-    if (message->is_object() && message->contains("role") && (*message)["role"] == "assistant"
-        && message->contains("content") && (*message)["content"].is_null()
-        && !message->contains("tool_calls")) {
+    if (messageNeedsSanitize(*message)) {
         (*message)["content"] = "";
     }
+}
+
+void trimLineEnding(QByteArray &line)
+{
+    while (!line.isEmpty() && (line.endsWith('\n') || line.endsWith('\r'))) {
+        line.chop(1);
+    }
+}
+
+bool isCandidateType(QByteArrayView line, QByteArrayView quotedType)
+{
+    return line.contains(quotedType) || line.contains("\\u");
 }
 
 } // namespace
@@ -361,17 +391,7 @@ bool QSocSession::appendMessage(const nlohmann::json &message)
     if (!prepareWrite()) {
         return false;
     }
-
-    nlohmann::json line;
-    line["type"] = "message";
-    line["ts"]   = isoNow().toStdString();
-    /* Merge user message fields directly so loaders can pass each line
-     * straight through to the agent's chat array after stripping the
-     * type/ts envelope. */
-    for (auto it = message.begin(); it != message.end(); ++it) {
-        line[it.key()] = it.value();
-    }
-    return appendRecord(line);
+    return appendRecord(messageEnvelope(message));
 }
 
 bool QSocSession::appendMeta(const QString &key, const QString &value)
@@ -528,13 +548,7 @@ bool QSocSession::rewriteMessages(const nlohmann::json &messages)
     QByteArray payload;
     if (messages.is_array()) {
         for (const auto &msg : messages) {
-            nlohmann::json line;
-            line["type"] = "message";
-            line["ts"]   = isoNow().toStdString();
-            for (auto it = msg.begin(); it != msg.end(); ++it) {
-                line[it.key()] = it.value();
-            }
-            const auto encoded = jsonLinePayload(line);
+            const auto encoded = jsonLinePayload(messageEnvelope(msg));
             if (!encoded.has_value()) {
                 return false;
             }
@@ -569,57 +583,28 @@ bool QSocSession::rewriteMessages(const nlohmann::json &messages)
 
 QString QSocSession::readMeta(const QString &filePath, const QString &key)
 {
-    QString value;
-    if (!sessionPathIsRegular(filePath)) {
-        return value;
-    }
-    QFile file(filePath);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        return value;
-    }
-    QTextStream       stream(&file);
-    const std::string wantKey = key.toStdString();
-    while (!stream.atEnd()) {
-        const QString line = stream.readLine();
-        if (line.isEmpty()) {
-            continue;
-        }
-        try {
-            const nlohmann::json doc = nlohmann::json::parse(line.toStdString());
-            if (!doc.is_object() || doc.value("type", std::string()) != "meta") {
-                continue;
-            }
-            if (doc.value("key", std::string()) == wantKey && doc.contains("value")) {
-                /* Latest line wins; keep scanning to the end. */
-                value = QString::fromStdString(doc["value"].get<std::string>());
-            }
-        } catch (...) {
-            continue;
-        }
-    }
-    file.close();
-    return value;
+    return readMetas(filePath, {key}).value(key);
 }
 
 QMap<QString, QString> QSocSession::readMetas(const QString &filePath, const QStringList &keys)
 {
     QMap<QString, QString> out;
-    if (!sessionPathIsRegular(filePath)) {
+    if (keys.isEmpty() || !sessionPathIsRegular(filePath)) {
         return out;
     }
     QFile file(filePath);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
         return out;
     }
     QSet<QString> wanted(keys.begin(), keys.end());
-    QTextStream   stream(&file);
-    while (!stream.atEnd()) {
-        const QString line = stream.readLine();
-        if (line.isEmpty()) {
+    while (!file.atEnd()) {
+        QByteArray line = file.readLine();
+        trimLineEnding(line);
+        if (line.isEmpty() || !isCandidateType(line, "\"meta\"")) {
             continue;
         }
         try {
-            const nlohmann::json doc = nlohmann::json::parse(line.toStdString());
+            const nlohmann::json doc = nlohmann::json::parse(line.cbegin(), line.cend());
             if (!doc.is_object() || doc.value("type", std::string()) != "meta"
                 || !doc.contains("value")) {
                 continue;
@@ -644,41 +629,84 @@ nlohmann::json QSocSession::loadMessages(const QString &filePath)
         return messages;
     }
     QFile file(filePath);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
         return messages;
     }
-    QTextStream stream(&file);
-    while (!stream.atEnd()) {
-        const QString line = stream.readLine();
+
+    QList<qint64> snapshotOffsets;
+    while (!file.atEnd()) {
+        const qint64     offset = file.pos();
+        const QByteArray line   = file.readLine();
+        if (isCandidateType(line, "\"snapshot\"")) {
+            snapshotOffsets.append(offset);
+        }
+    }
+
+    qint64 resumeOffset = 0;
+    int    probeMisses  = 0;
+    for (auto it = snapshotOffsets.crbegin(); it != snapshotOffsets.crend(); ++it) {
+        if (!file.seek(*it)) {
+            continue;
+        }
+        QByteArray line = file.readLine();
+        trimLineEnding(line);
         if (line.isEmpty()) {
             continue;
         }
         try {
-            nlohmann::json doc = nlohmann::json::parse(line.toStdString());
-            if (!doc.is_object() || !doc.contains("type")) {
+            nlohmann::json doc = nlohmann::json::parse(line.cbegin(), line.cend());
+            if (doc.is_object() && doc.value("type", std::string()) == "snapshot"
+                && doc.contains("messages") && doc["messages"].is_array()) {
+                messages = std::move(doc["messages"]);
+                for (auto &message : messages) {
+                    sanitizeLoadedMessage(&message);
+                }
+                resumeOffset = file.pos();
+                break;
+            }
+        } catch (...) {
+            /* Ignore malformed or non-snapshot candidates. */
+        }
+        if (++probeMisses >= 16) {
+            break;
+        }
+    }
+
+    if (!file.seek(resumeOffset)) {
+        file.close();
+        return messages;
+    }
+    while (!file.atEnd()) {
+        QByteArray line = file.readLine();
+        trimLineEnding(line);
+        if (line.isEmpty()
+            || (!isCandidateType(line, "\"message\"") && !isCandidateType(line, "\"snapshot\""))) {
+            continue;
+        }
+        try {
+            nlohmann::json doc = nlohmann::json::parse(line.cbegin(), line.cend());
+            if (!doc.is_object() || !doc.contains("type") || !doc["type"].is_string()) {
                 continue;
             }
-            const std::string type = doc["type"].get<std::string>();
+            const std::string &type = doc["type"].get_ref<const std::string &>();
             if (type == "snapshot") {
                 if (!doc.contains("messages") || !doc["messages"].is_array()) {
                     continue;
                 }
-                nlohmann::json snapshot = doc["messages"];
-                for (auto &message : snapshot) {
+                messages = std::move(doc["messages"]);
+                for (auto &message : messages) {
                     sanitizeLoadedMessage(&message);
                 }
-                messages = std::move(snapshot);
                 continue;
             }
             if (type != "message") {
                 continue;
             }
             /* Strip envelope keys before handing to the agent. */
-            nlohmann::json msg = doc;
-            msg.erase("type");
-            msg.erase("ts");
-            sanitizeLoadedMessage(&msg);
-            messages.push_back(msg);
+            doc.erase("type");
+            doc.erase("ts");
+            sanitizeLoadedMessage(&doc);
+            messages.push_back(std::move(doc));
         } catch (...) {
             /* Skip malformed lines, including a torn final write. */
             continue;
@@ -694,13 +722,26 @@ QString QSocSession::historyDigest(const nlohmann::json &messages)
         return {};
     }
     try {
-        nlohmann::json normalized = messages;
-        for (auto &message : normalized) {
-            sanitizeLoadedMessage(&message);
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        hash.addData(QByteArrayView("[", 1));
+        bool first = true;
+        for (const auto &message : messages) {
+            if (!first) {
+                hash.addData(QByteArrayView(",", 1));
+            }
+            first = false;
+            std::string dumped;
+            if (messageNeedsSanitize(message)) {
+                nlohmann::json copy = message;
+                sanitizeLoadedMessage(&copy);
+                dumped = copy.dump();
+            } else {
+                dumped = message.dump();
+            }
+            hash.addData(QByteArrayView(dumped.data(), static_cast<qsizetype>(dumped.size())));
         }
-        const QByteArray serialized = QByteArray::fromStdString(normalized.dump());
-        return QString::fromLatin1(
-            QCryptographicHash::hash(serialized, QCryptographicHash::Sha256).toHex());
+        hash.addData(QByteArrayView("]", 1));
+        return QString::fromLatin1(hash.result().toHex());
     } catch (const nlohmann::json::exception &) {
         return {};
     }
@@ -756,19 +797,19 @@ std::optional<QSocSession::RunRecord> QSocSession::latestRun(const QString &file
         return current;
     }
     QFile file(filePath);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
         return current;
     }
 
-    QTextStream stream(&file);
-    while (!stream.atEnd()) {
-        const QString rawLine = stream.readLine();
+    while (!file.atEnd()) {
+        QByteArray rawLine = file.readLine();
+        trimLineEnding(rawLine);
         if (rawLine.isEmpty()) {
             continue;
         }
         nlohmann::json line;
         try {
-            line = nlohmann::json::parse(rawLine.toStdString());
+            line = nlohmann::json::parse(rawLine.cbegin(), rawLine.cend());
         } catch (const nlohmann::json::exception &) {
             if (current.has_value()) {
                 RunRecord invalid;
@@ -955,7 +996,7 @@ QSocSession::Info QSocSession::readInfo(const QString &filePath)
     info.lastModified = fileInfo.lastModified();
 
     QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::ReadOnly)) {
         return info;
     }
 
@@ -963,16 +1004,16 @@ QSocSession::Info QSocSession::readInfo(const QString &filePath)
      * read is cheaper than seeking around. We bail early if we exceed the
      * lite budget. Large sessions reuse the metadata that was committed
      * near the top. */
-    QTextStream stream(&file);
-    qint64      bytesRead = 0;
-    while (!stream.atEnd()) {
-        const QString line = stream.readLine();
-        bytesRead += line.size() + 1;
+    qint64 bytesRead = 0;
+    while (!file.atEnd()) {
+        QByteArray line = file.readLine();
+        bytesRead += line.size();
+        trimLineEnding(line);
         if (line.isEmpty()) {
             continue;
         }
         try {
-            nlohmann::json doc = nlohmann::json::parse(line.toStdString());
+            nlohmann::json doc = nlohmann::json::parse(line.cbegin(), line.cend());
             if (!doc.is_object() || !doc.contains("type")) {
                 continue;
             }
