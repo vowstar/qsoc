@@ -109,13 +109,32 @@ QString signalName(int signal)
     return names.value(signal, QString::number(signal));
 }
 
+namespace {
+
+int positiveInt(const json &field, int fallback)
+{
+    if (!field.is_number_integer()) {
+        return fallback;
+    }
+    if (field.is_number_unsigned()) {
+        const auto value = field.get<quint64>();
+        return value > 0 && value <= static_cast<quint64>(std::numeric_limits<int>::max())
+                   ? static_cast<int>(value)
+                   : fallback;
+    }
+    const auto value = field.get<qint64>();
+    return value > 0 && value <= std::numeric_limits<int>::max() ? static_cast<int>(value)
+                                                                 : fallback;
+}
+
+} // namespace
+
 int timeoutArgument(const json &arguments, int fallback)
 {
     for (const char *key : {"timeout", "timeout_ms"}) {
-        if (arguments.contains(key) && arguments[key].is_number_integer()) {
-            const auto value = arguments[key].get<long long>();
-            return value > 0 && value <= std::numeric_limits<int>::max() ? static_cast<int>(value)
-                                                                         : fallback;
+        const auto field = arguments.find(key);
+        if (field != arguments.end() && field->is_number_integer()) {
+            return positiveInt(*field, fallback);
         }
     }
     return fallback;
@@ -123,13 +142,65 @@ int timeoutArgument(const json &arguments, int fallback)
 
 int maxLinesArgument(const json &arguments, int fallback)
 {
-    if (arguments.contains("max_lines") && arguments["max_lines"].is_number_integer()) {
-        const auto value = arguments["max_lines"].get<long long>();
-        if (value > 0 && value <= std::numeric_limits<int>::max()) {
-            return static_cast<int>(value);
-        }
+    const auto field = arguments.find("max_lines");
+    return field != arguments.end() ? positiveInt(*field, fallback) : fallback;
+}
+
+qint64 maxOutputArgument(const json &arguments, qint64 fallback)
+{
+    const auto field = arguments.find("max_output");
+    if (field == arguments.end() || !field->is_number_integer()) {
+        return fallback;
     }
-    return fallback;
+    if (field->is_number_unsigned()) {
+        const auto value = field->get<quint64>();
+        return value > 0 && value <= static_cast<quint64>(std::numeric_limits<qint64>::max())
+                   ? static_cast<qint64>(value)
+                   : fallback;
+    }
+    const auto value = field->get<qint64>();
+    return value > 0 ? value : fallback;
+}
+
+bool parseWaitTimeout(const json &arguments, int *timeoutMs, QString *error, int fallback)
+{
+    if (timeoutMs != nullptr) {
+        *timeoutMs = fallback;
+    }
+    const auto field = arguments.find("timeout");
+    if (field == arguments.end()) {
+        return true;
+    }
+    if (!field->is_number_integer()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Error: timeout must be an integer");
+        }
+        return false;
+    }
+    if (field->is_number_unsigned()) {
+        const auto value = field->get<quint64>();
+        if (value > static_cast<quint64>(std::numeric_limits<int>::max())) {
+            if (error != nullptr) {
+                *error = QStringLiteral("Error: timeout exceeds the supported range");
+            }
+            return false;
+        }
+        if (value > 0 && timeoutMs != nullptr) {
+            *timeoutMs = static_cast<int>(value);
+        }
+        return true;
+    }
+    const auto value = field->get<qint64>();
+    if (value > std::numeric_limits<int>::max()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Error: timeout exceeds the supported range");
+        }
+        return false;
+    }
+    if (value > 0 && timeoutMs != nullptr) {
+        *timeoutMs = static_cast<int>(value);
+    }
+    return true;
 }
 
 json bashSchema()

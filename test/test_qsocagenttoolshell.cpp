@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "agent/qsocbashtasksource.h"
+#include "agent/qsocshellcommand.h"
 #include "agent/tool/qsoctoolshell.h"
 #include "common/qsocboundedcapture.h"
 #include "qsoc_test.h"
@@ -11,6 +12,7 @@
 #include <QtTest>
 
 #include <algorithm>
+#include <limits>
 
 #include <optional>
 
@@ -1148,6 +1150,50 @@ private slots:
         delete ownerB;
         QTRY_COMPARE_WITH_TIMEOUT(QSocToolShellBash::activeProcessCount(), 0, 5000);
 #endif
+    }
+
+    void shellArgumentsHandleUnsignedOverflowAndStrictWaitTimeout()
+    {
+        const quint64 highBit = quint64{1} << 63;
+        const quint64 maxU64  = std::numeric_limits<quint64>::max();
+        const qint64  overInt = static_cast<qint64>(std::numeric_limits<int>::max()) + 1;
+
+        QCOMPARE(QSocShellCommand::timeoutArgument({{"timeout", highBit}}, 60000), 60000);
+        QCOMPARE(QSocShellCommand::timeoutArgument({{"timeout", maxU64}}, 60000), 60000);
+        QCOMPARE(QSocShellCommand::timeoutArgument({{"timeout", overInt}}, 60000), 60000);
+        QCOMPARE(QSocShellCommand::timeoutArgument({{"timeout", 0}}, 60000), 60000);
+        QCOMPARE(QSocShellCommand::timeoutArgument({{"timeout", -5}}, 60000), 60000);
+        QCOMPARE(QSocShellCommand::timeoutArgument({{"timeout_ms", 1234}}, 60000), 1234);
+
+        QCOMPARE(QSocShellCommand::maxLinesArgument({{"max_lines", highBit}}, 200), 200);
+        QCOMPARE(QSocShellCommand::maxLinesArgument({{"max_lines", maxU64}}, 200), 200);
+        QCOMPARE(QSocShellCommand::maxLinesArgument({{"max_lines", 50}}, 200), 50);
+
+        QCOMPARE(QSocShellCommand::maxOutputArgument({{"max_output", highBit}}, 1024), qint64(1024));
+        QCOMPARE(QSocShellCommand::maxOutputArgument({{"max_output", maxU64}}, 1024), qint64(1024));
+        QCOMPARE(QSocShellCommand::maxOutputArgument({{"max_output", 0}}, 1024), qint64(1024));
+        QCOMPARE(QSocShellCommand::maxOutputArgument({{"max_output", -1}}, 1024), qint64(1024));
+        QCOMPARE(QSocShellCommand::maxOutputArgument({{"max_output", 4096}}, 1024), qint64(4096));
+
+        int     waitMs = 0;
+        QString error;
+        QVERIFY(QSocShellCommand::parseWaitTimeout(json::object(), &waitMs, &error));
+        QCOMPARE(waitMs, QSocShellCommand::kDefaultTimeoutMs);
+        QVERIFY(QSocShellCommand::parseWaitTimeout({{"timeout", 0}}, &waitMs, &error));
+        QCOMPARE(waitMs, QSocShellCommand::kDefaultTimeoutMs);
+        QVERIFY(QSocShellCommand::parseWaitTimeout({{"timeout", -10}}, &waitMs, &error));
+        QCOMPARE(waitMs, QSocShellCommand::kDefaultTimeoutMs);
+        QVERIFY(QSocShellCommand::parseWaitTimeout({{"timeout", 2500}}, &waitMs, &error));
+        QCOMPARE(waitMs, 2500);
+
+        QVERIFY(!QSocShellCommand::parseWaitTimeout({{"timeout", "abc"}}, &waitMs, &error));
+        QCOMPARE(error, QStringLiteral("Error: timeout must be an integer"));
+        QVERIFY(!QSocShellCommand::parseWaitTimeout({{"timeout", true}}, &waitMs, &error));
+        QCOMPARE(error, QStringLiteral("Error: timeout must be an integer"));
+        QVERIFY(!QSocShellCommand::parseWaitTimeout({{"timeout", overInt}}, &waitMs, &error));
+        QCOMPARE(error, QStringLiteral("Error: timeout exceeds the supported range"));
+        QVERIFY(!QSocShellCommand::parseWaitTimeout({{"timeout", maxU64}}, &waitMs, &error));
+        QCOMPARE(error, QStringLiteral("Error: timeout exceeds the supported range"));
     }
 };
 

@@ -809,11 +809,7 @@ QString QSocToolRemoteShellBash::execute(const json &arguments)
     }
     const QString cmd       = QString::fromStdString(arguments["command"].get<std::string>());
     const int     timeoutMs = QSocShellCommand::timeoutArgument(arguments);
-    qint64        maxOutput = kDefaultJobOutputBytes;
-    if (arguments.contains("max_output") && arguments["max_output"].is_number_integer()
-        && arguments["max_output"].get<long long>() > 0) {
-        maxOutput = arguments["max_output"].get<long long>();
-    }
+    const qint64 maxOutput = QSocShellCommand::maxOutputArgument(arguments, kDefaultJobOutputBytes);
 
     QString cwd;
     QString resolveError;
@@ -1244,7 +1240,12 @@ QString QSocToolRemoteBashManage::execute(const json &arguments)
         return status(jobId, dir);
     }
     if (action == QStringLiteral("wait")) {
-        return waitFor(jobId, dir, QSocShellCommand::timeoutArgument(arguments));
+        int     waitTimeout = QSocShellCommand::kDefaultTimeoutMs;
+        QString timeoutError;
+        if (!QSocShellCommand::parseWaitTimeout(arguments, &waitTimeout, &timeoutError)) {
+            return timeoutError;
+        }
+        return waitFor(jobId, dir, waitTimeout);
     }
     return output(jobId, dir, QSocShellCommand::maxLinesArgument(arguments));
 }

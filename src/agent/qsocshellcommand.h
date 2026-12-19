@@ -68,6 +68,16 @@ int timeoutArgument(const nlohmann::json &arguments, int fallback = kDefaultTime
 /** @brief `max_lines` argument, else @p fallback. */
 int maxLinesArgument(const nlohmann::json &arguments, int fallback = kDefaultOutputLines);
 
+/** @brief Positive `max_output` byte cap, else @p fallback. */
+qint64 maxOutputArgument(const nlohmann::json &arguments, qint64 fallback = 0);
+
+/** @brief Validate `bash_manage` `wait` timeout (integer <= INT_MAX; <=0 uses @p fallback). */
+bool parseWaitTimeout(
+    const nlohmann::json &arguments,
+    int                  *timeoutMs,
+    QString              *error,
+    int                   fallback = kDefaultTimeoutMs);
+
 /** @brief Parameters of bash, local and remote. */
 nlohmann::json bashSchema();
 

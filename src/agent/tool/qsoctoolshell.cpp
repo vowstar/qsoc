@@ -841,12 +841,7 @@ QString QSocToolShellBash::execute(const json &arguments)
     }
 
     /* Per-call output cap. 0 means "use built-in default". */
-    qint64 maxOutputBytes = 0;
-    if (arguments.contains("max_output") && arguments["max_output"].is_number_integer()) {
-        const auto raw = arguments["max_output"].get<long long>();
-        if (raw > 0)
-            maxOutputBytes = raw;
-    }
+    const qint64 maxOutputBytes = QSocShellCommand::maxOutputArgument(arguments, 0);
 
     if (workingDir.isEmpty() && workingDirectoryProvider)
         workingDir = workingDirectoryProvider();
@@ -1241,25 +1236,12 @@ QString QSocToolBashManage::execute(const json &arguments)
     }
 
     if (action == "wait") {
-        auto  it          = QSocToolShellBash::activeProcesses.find(processId);
-        auto &info        = it.value();
-        int   waitTimeout = 60000;
-        if (arguments.contains("timeout")) {
-            const auto &timeout = arguments["timeout"];
-            if (!timeout.is_number_integer()) {
-                return "Error: timeout must be an integer";
-            }
-            if (timeout.is_number_unsigned()
-                && timeout.get<quint64>() > static_cast<quint64>(std::numeric_limits<int>::max())) {
-                return "Error: timeout exceeds the supported range";
-            }
-            const auto value = timeout.get<qint64>();
-            if (value > std::numeric_limits<int>::max()) {
-                return "Error: timeout exceeds the supported range";
-            }
-            if (value > 0) {
-                waitTimeout = static_cast<int>(value);
-            }
+        auto    it          = QSocToolShellBash::activeProcesses.find(processId);
+        auto   &info        = it.value();
+        int     waitTimeout = QSocShellCommand::kDefaultTimeoutMs;
+        QString timeoutError;
+        if (!QSocShellCommand::parseWaitTimeout(arguments, &waitTimeout, &timeoutError)) {
+            return timeoutError;
         }
 
         if (!trackedProcessRunning(info)) {
