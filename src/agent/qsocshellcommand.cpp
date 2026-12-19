@@ -5,9 +5,21 @@
 
 #include "agent/qsoctool.h"
 
+#include <QCoreApplication>
 #include <QHash>
+#include <QProcess>
+#include <QThread>
 
 #include <limits>
+
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <csignal>
+#include <unistd.h>
+#endif
+#ifdef Q_OS_LINUX
+#include <sys/prctl.h>
+#endif
 
 using json = nlohmann::json;
 
@@ -170,6 +182,71 @@ json bashManageSchema(const char *idKey, const char *idType)
            {{"type", "integer"},
             {"description", "Lines of output to return for 'output' (default 200)"}}}}},
         {"required", json::array({idKey, "action"})}};
+}
+
+void prepareProcessGroup(QProcess *process)
+{
+    if (process == nullptr) {
+        return;
+    }
+#if defined(Q_OS_UNIX) && QT_VERSION >= 0x060000
+#ifdef Q_OS_LINUX
+    const bool  bindParentDeath = QCoreApplication::instance() != nullptr
+                                  && QThread::currentThread()
+                                         == QCoreApplication::instance()->thread();
+    const pid_t parentPid       = bindParentDeath ? ::getpid() : -1;
+    process->setChildProcessModifier([bindParentDeath, parentPid]() {
+        if (::setpgid(0, 0) != 0) {
+            ::_exit(127);
+        }
+        if (bindParentDeath && ::prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && ::getppid() != parentPid) {
+            ::_exit(127);
+        }
+    });
+#else
+    process->setChildProcessModifier([]() {
+        if (::setpgid(0, 0) != 0) {
+            ::_exit(127);
+        }
+    });
+#endif
+#else
+    Q_UNUSED(process);
+#endif
+}
+
+bool processGroupRunning(const qint64 processGroupId)
+{
+#ifdef Q_OS_UNIX
+    if (processGroupId <= 0) {
+        return false;
+    }
+    errno = 0;
+    return ::kill(-static_cast<pid_t>(processGroupId), 0) == 0 || errno == EPERM;
+#else
+    Q_UNUSED(processGroupId);
+    return false;
+#endif
+}
+
+bool terminateProcessGroup(const qint64 processGroupId)
+{
+#ifdef Q_OS_UNIX
+    return processGroupId > 0 && ::kill(-static_cast<pid_t>(processGroupId), SIGTERM) == 0;
+#else
+    Q_UNUSED(processGroupId);
+    return false;
+#endif
+}
+
+bool killProcessGroup(const qint64 processGroupId)
+{
+#ifdef Q_OS_UNIX
+    return processGroupId > 0 && ::kill(-static_cast<pid_t>(processGroupId), SIGKILL) == 0;
+#else
+    Q_UNUSED(processGroupId);
+    return false;
+#endif
 }
 
 } // namespace QSocShellCommand

@@ -9,6 +9,8 @@
 #include <nlohmann/json.hpp>
 #include <QString>
 
+class QProcess;
+
 /**
  * @brief What the local and the remote bash tools share: schemas and texts.
  * @details One definition, so a model sees one dialect whichever machine the
@@ -75,6 +77,22 @@ nlohmann::json bashSchema();
  * @param idType JSON type of the id argument.
  */
 nlohmann::json bashManageSchema(const char *idKey, const char *idType);
+
+/**
+ * @brief Place a child process in its own process group and bind parent death on Linux.
+ * @details On Linux, when started on the application main thread, arms PR_SET_PDEATHSIG(SIGKILL)
+ *          so an uncatchable kill of the parent does not leave the detached child running.
+ */
+void prepareProcessGroup(QProcess *process);
+
+/** @brief True when any member of @p processGroupId is still present on Unix. */
+bool processGroupRunning(qint64 processGroupId);
+
+/** @brief Send SIGTERM to @p processGroupId on Unix; true when delivered. */
+bool terminateProcessGroup(qint64 processGroupId);
+
+/** @brief Send SIGKILL to @p processGroupId on Unix; true when delivered. */
+bool killProcessGroup(qint64 processGroupId);
 
 } // namespace QSocShellCommand
 

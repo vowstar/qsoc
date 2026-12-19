@@ -572,6 +572,86 @@ agent:
         self.assertEqual(resumed.reply(0)['result']['final_text'], 'MOCKDONE')
         self.assertEqual(len(Mock.requests), 2)
 
+    def _pid_alive(self, pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def test_supervisor_socket_loss_stops_external_bash_and_keeps_checkpoint(self):
+        path = self.root / 'worker.sock'
+        worker = subprocess.Popen([str(BIN / 'qsoc-agentd'), '--session-worker', '-s', str(path),
+                                   '--parent-pid', str(os.getpid())],
+                                  env=self.env, cwd=self.root, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL)
+        self.processes.append(worker)
+        with worker.stdout:
+            self.assertTrue(select.select([worker.stdout], [], [], 5)[0])
+            self.assertTrue(worker.stdout.readline())
+        client = self.client(path)
+        session = client.call('status')['result']['session_id']
+        pids_file = self.root / 'bash_pids.txt'
+        Mock.tool = ('bash', {
+            'command': f"sleep 30 & child=$!; printf '%s %s\\n' \"$$\" \"$child\" > {pids_file}; wait",
+            'timeout': 20000,
+        })
+        client.send('turn', {'input': 'run external command'})
+        deadline = time.monotonic() + 5
+        pids = []
+        while time.monotonic() < deadline:
+            if pids_file.exists():
+                parts = pids_file.read_text().split()
+                if len(parts) == 2:
+                    pids = [int(parts[0]), int(parts[1])]
+                    break
+            time.sleep(0.02)
+        self.assertEqual(len(pids), 2, 'external command did not start')
+        for pid in pids:
+            self.addCleanup(lambda p=pid: self._pid_alive(p) and os.kill(p, signal.SIGKILL))
+            self.assertTrue(self._pid_alive(pid))
+        client.socket.close()
+        worker.wait(timeout=3)
+        self.assertEqual(self.run_events(session)[-1], 'tool_started')
+        deadline = time.monotonic() + 2
+        while any(self._pid_alive(p) for p in pids) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        for pid in pids:
+            self.assertFalse(self._pid_alive(pid), f'orphaned external process {pid} survived')
+
+    def test_daemon_kill_stops_detached_external_command(self):
+        if not sys.platform.startswith('linux'):
+            self.skipTest('PR_SET_PDEATHSIG is Linux-specific')
+        daemon, path = self.daemon()
+        client = self.client(path)
+        pid_file = self.root / 'detached.pid'
+        Mock.tool = ('bash', {
+            'command': f"printf '%s\\n' \"$$\" > {pid_file}; exec sleep 30",
+            'timeout': 20000,
+        })
+        client.send('turn', {'input': 'run detached command'})
+        deadline = time.monotonic() + 5
+        pid = None
+        while time.monotonic() < deadline:
+            if pid_file.exists():
+                text = pid_file.read_text().strip()
+                if text.isdigit():
+                    pid = int(text)
+                    break
+            time.sleep(0.02)
+        self.assertIsNotNone(pid, 'detached command did not start')
+        self.addCleanup(lambda p=pid: self._pid_alive(p) and os.kill(p, signal.SIGKILL))
+        self.assertTrue(self._pid_alive(pid))
+        daemon.kill()
+        daemon.wait(timeout=3)
+        client.socket.close()
+        deadline = time.monotonic() + 2
+        while self._pid_alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(self._pid_alive(pid), f'detached process {pid} survived daemon SIGKILL')
+
     def test_crash_resume_continues_saved_input_once(self):
         daemon, path = self.daemon()
         client = self.client(path)

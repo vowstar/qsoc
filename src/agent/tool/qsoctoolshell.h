@@ -108,6 +108,8 @@ public:
      *          wait unwinds.
      */
     static void killAllActive();
+    /** @brief Signal all foreground and background shell trees before immediate exit. */
+    static void killAllForExit();
     void        killOwned() { killTracked(this); }
     bool        ownsProcess(int processId) const;
 
@@ -182,6 +184,7 @@ private:
     QSet<ForegroundWaitContext *> foregroundWaits_;
 
     static QMap<int, QSocBashProcessInfo> activeProcesses;
+    static QSet<QSocToolShellBash *>      liveInstances_;
     static int                            nextProcessId;
     static void                           killTracked(const QSocToolShellBash *owner);
     static void markTrackedStopped(int processId, const QPointer<QProcess> &expectedProcess);

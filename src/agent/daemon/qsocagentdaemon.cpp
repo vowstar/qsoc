@@ -11,7 +11,9 @@
 #include "agent/remote/qsocagentremote.h"
 #include "agent/services/qagentcompletion.h"
 #include "agent/tool/qsoctoolaskuser.h"
+#include "agent/tool/qsoctoolmonitor.h"
 #include "agent/tool/qsoctoolplanmode.h"
+#include "agent/tool/qsoctoolshell.h"
 #include "common/config.h"
 #include "common/qsocipc.h"
 #include "common/qsoclocalendpoint.h"
@@ -100,8 +102,11 @@ public:
         connect(socket_, &QLocalSocket::readyRead, this, &QSocAgentDaemonConnection::handleReadyRead);
         connect(socket_, &QLocalSocket::disconnected, this, [this]() {
             // The supervisor can lose its sockets before the parent-death signal arrives.
-            if (daemon_->supervised_ && socket_->error() == QLocalSocket::PeerClosedError)
+            if (daemon_->supervised_ && socket_->error() == QLocalSocket::PeerClosedError) {
+                QSocToolShellBash::killAllForExit();
+                QSocMonitorTaskSource::killAllForExit();
                 std::_Exit(1);
+            }
             disconnected_ = true;
             if (pendingAsk_)
                 pendingAsk_->quit();

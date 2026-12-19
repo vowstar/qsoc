@@ -12,6 +12,7 @@
 #include <QHash>
 #include <QPointer>
 #include <QProcess>
+#include <QSet>
 #include <QTimer>
 
 #include <optional>
@@ -66,6 +67,8 @@ public:
 
     bool stop(const QString &taskId, const QString &reason = QStringLiteral("stopped"));
     void stopAll();
+    /** @brief Signal all live local monitor process groups before immediate exit. */
+    static void killAllForExit();
     /** @brief Stop every monitor running over @p conn, before it goes away. */
     void stopRemote(const QSocRemoteConnection *conn, const QString &reason);
 
@@ -78,11 +81,12 @@ private:
         QString               command;
         QString               description;
         QString               outputPath;
-        QString               status      = QStringLiteral("running");
-        qint64                startedAtMs = 0;
-        bool                  persistent  = false;
-        bool                  remote      = false;
-        QProcess             *process     = nullptr;
+        QString               status         = QStringLiteral("running");
+        qint64                startedAtMs    = 0;
+        bool                  persistent     = false;
+        bool                  remote         = false;
+        QProcess             *process        = nullptr;
+        qint64                processGroupId = 0;
         QString               remoteJob; /* job id on the remote host */
         QSocRemoteConnection *conn = nullptr;
         QByteArray            stdoutBuffer;
@@ -134,10 +138,11 @@ private:
 
     static QString readTail(const QString &path, int maxBytes);
 
-    QSocTaskEventQueue   *eventQueue_     = nullptr;
-    QSocProjectManager   *projectManager_ = nullptr;
-    QHash<QString, Run *> runs_;
-    int                   nextId_ = 1;
+    QSocTaskEventQueue                  *eventQueue_     = nullptr;
+    QSocProjectManager                  *projectManager_ = nullptr;
+    QHash<QString, Run *>                runs_;
+    int                                  nextId_ = 1;
+    static QSet<QSocMonitorTaskSource *> liveInstances_;
 };
 
 class QSocToolMonitor : public QSocTool

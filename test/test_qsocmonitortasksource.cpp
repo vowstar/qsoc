@@ -5,8 +5,16 @@
 #include "agent/tool/qsoctoolmonitor.h"
 #include "qsoc_test.h"
 
+#include <QFile>
+#include <QScopeGuard>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QtTest>
+
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <signal.h>
+#endif
 
 namespace {
 
@@ -89,6 +97,44 @@ private slots:
                 .join(QLatin1Char('\n'))
                 .contains(QStringLiteral("task_notification:stopped")),
             3000);
+    }
+
+    void monitorStopKillsEntireProcessGroup()
+    {
+#ifndef Q_OS_UNIX
+        QSKIP("POSIX process groups only");
+#else
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString pidFile = directory.filePath(QStringLiteral("child.pid"));
+
+        QSocTaskEventQueue    queue;
+        QSocMonitorTaskSource source(nullptr, &queue, nullptr);
+        const auto            started = source.startLocal(
+            QStringLiteral("sleep 30 & echo $! > '%1'; wait").arg(pidFile),
+            QStringLiteral("group"),
+            0,
+            true);
+        QVERIFY2(started.ok, qPrintable(started.error));
+
+        QFile marker(pidFile);
+        QTRY_VERIFY_WITH_TIMEOUT(marker.exists() && marker.size() > 0, 3000);
+        QVERIFY(marker.open(QIODevice::ReadOnly));
+        const qint64 childPid = marker.readAll().trimmed().toLongLong();
+        QVERIFY(childPid > 1);
+        const auto pidAlive = [](qint64 pid) {
+            errno = 0;
+            return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+        };
+        const auto cleanup = qScopeGuard([childPid, &pidAlive]() {
+            if (pidAlive(childPid)) {
+                ::kill(static_cast<pid_t>(childPid), SIGKILL);
+            }
+        });
+        QVERIFY(pidAlive(childPid));
+        QVERIFY(source.stop(started.taskId));
+        QTRY_VERIFY_WITH_TIMEOUT(!pidAlive(childPid), 2000);
+#endif
     }
 };
 

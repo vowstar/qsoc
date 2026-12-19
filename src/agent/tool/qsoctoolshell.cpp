@@ -302,25 +302,11 @@ void signalSeparate(const QPointer<QProcess> &process, int signo)
 }
 #endif
 
-bool processGroupRunning(const qint64 processGroupId)
-{
-#ifdef Q_OS_UNIX
-    if (processGroupId <= 0) {
-        return false;
-    }
-    errno = 0;
-    return ::kill(-static_cast<pid_t>(processGroupId), 0) == 0 || errno == EPERM;
-#else
-    Q_UNUSED(processGroupId);
-    return false;
-#endif
-}
-
 bool processTreeRunning(
     const QPointer<QProcess> &process, const qint64 processGroupId, const bool trackProcessGroup)
 {
     return (!process.isNull() && process->state() != QProcess::NotRunning)
-           || (trackProcessGroup && processGroupRunning(processGroupId))
+           || (trackProcessGroup && QSocShellCommand::processGroupRunning(processGroupId))
            || separateRunning(process);
 }
 
@@ -337,7 +323,8 @@ bool trackedProcessRunning(QSocBashProcessInfo &info)
     if (info.groupStopState == GroupStopState::NotRequested) {
         return leaderRunning;
     }
-    if (leaderRunning || processGroupRunning(info.processGroupId) || separateRunning(process)) {
+    if (leaderRunning || QSocShellCommand::processGroupRunning(info.processGroupId)
+        || separateRunning(process)) {
         return true;
     }
 
@@ -346,27 +333,14 @@ bool trackedProcessRunning(QSocBashProcessInfo &info)
     return false;
 }
 
-void prepareProcessTree(QProcess *process)
-{
-#if defined(Q_OS_UNIX) && QT_VERSION >= 0x060000
-    process->setChildProcessModifier([]() {
-        if (::setpgid(0, 0) != 0) {
-            ::_exit(127);
-        }
-    });
-#else
-    Q_UNUSED(process);
-#endif
-}
-
 void terminateProcessTree(const QPointer<QProcess> &process, const qint64 processGroupId)
 {
 #ifdef Q_OS_UNIX
     signalSeparate(process, SIGTERM);
-    if (processGroupId > 0 && ::kill(-static_cast<pid_t>(processGroupId), SIGTERM) == 0) {
+#endif
+    if (QSocShellCommand::terminateProcessGroup(processGroupId)) {
         return;
     }
-#endif
     if (!process.isNull() && process->state() != QProcess::NotRunning) {
         process->terminate();
     }
@@ -377,10 +351,10 @@ bool killProcessTree(const QPointer<QProcess> &process, const qint64 processGrou
 {
 #ifdef Q_OS_UNIX
     signalSeparate(process, SIGKILL);
-    if (processGroupId > 0 && ::kill(-static_cast<pid_t>(processGroupId), SIGKILL) == 0) {
+#endif
+    if (QSocShellCommand::killProcessGroup(processGroupId)) {
         return true;
     }
-#endif
     if (!process.isNull() && process->state() != QProcess::NotRunning) {
         process->kill();
     }
@@ -492,12 +466,14 @@ QString QSocBashOutput::lastLines(const int count)
 
 /* Static members */
 QMap<int, QSocBashProcessInfo> QSocToolShellBash::activeProcesses;
+QSet<QSocToolShellBash *>      QSocToolShellBash::liveInstances_;
 int                            QSocToolShellBash::nextProcessId = 1;
 
 QSocToolShellBash::QSocToolShellBash(QObject *parent, QSocProjectManager *projectManager)
     : QSocTool(parent)
     , projectManager(projectManager)
 {
+    liveInstances_.insert(this);
     /* One shared timer drives every active process: cheaper than a
      * QTimer per process, and the work each tick is just a stat() plus
      * a small tail read. */
@@ -512,6 +488,7 @@ QSocToolShellBash::QSocToolShellBash(QObject *parent, QSocProjectManager *projec
 
 QSocToolShellBash::~QSocToolShellBash()
 {
+    liveInstances_.remove(this);
     QSocToolShellBash::abort();
     killTracked(this);
 }
@@ -525,6 +502,23 @@ bool QSocToolShellBash::ownsProcess(int processId) const
 void QSocToolShellBash::killAllActive()
 {
     killTracked(nullptr);
+}
+
+void QSocToolShellBash::killAllForExit()
+{
+    for (QSocToolShellBash *instance : std::as_const(liveInstances_)) {
+        if (instance == nullptr) {
+            continue;
+        }
+        for (const ForegroundWaitContext *wait : std::as_const(instance->foregroundWaits_)) {
+            if (wait != nullptr) {
+                killProcessTree(wait->process, wait->processGroupId);
+            }
+        }
+    }
+    for (auto it = activeProcesses.begin(); it != activeProcesses.end(); ++it) {
+        killProcessTree(it.value().process, it.value().processGroupId);
+    }
 }
 
 void QSocToolShellBash::markTrackedStopped(
@@ -896,7 +890,7 @@ QString QSocToolShellBash::execute(const json &arguments)
      * straight to the capture file so we don't need a readyRead lambda
      * keeping a stack QFile alive past execute(). */
     auto *process = new QSocBashProcess();
-    prepareProcessTree(process);
+    QSocShellCommand::prepareProcessGroup(process);
     process->setWorkingDirectory(workingDir);
     process->setProcessChannelMode(QProcess::MergedChannels);
     process->setStandardInputFile(QProcess::nullDevice());

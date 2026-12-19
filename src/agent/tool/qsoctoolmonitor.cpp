@@ -4,6 +4,7 @@
 #include "agent/tool/qsoctoolmonitor.h"
 
 #include "agent/qsocagent.h"
+#include "agent/qsocshellcommand.h"
 #include "agent/remote/qsocagentremote.h"
 #include "agent/remote/qsocremotehost.h"
 #include "agent/remote/qsocremotejobwatcher.h"
@@ -39,15 +40,20 @@ QString statusToSummary(const QString &status, int exitCode)
 
 } /* namespace */
 
+QSet<QSocMonitorTaskSource *> QSocMonitorTaskSource::liveInstances_;
+
 QSocMonitorTaskSource::QSocMonitorTaskSource(
     QObject *parent, QSocTaskEventQueue *eventQueue, QSocProjectManager *projectManager)
     : QSocTaskSource(parent)
     , eventQueue_(eventQueue)
     , projectManager_(projectManager)
-{}
+{
+    liveInstances_.insert(this);
+}
 
 QSocMonitorTaskSource::~QSocMonitorTaskSource()
 {
+    liveInstances_.remove(this);
     stopAll();
     qDeleteAll(runs_);
     runs_.clear();
@@ -264,6 +270,9 @@ QSocMonitorTaskSource::StartResult QSocMonitorTaskSource::startProcess(
         return {false, {}, {}, error};
     }
     auto *process = new QProcess(this);
+    if (!remote) {
+        QSocShellCommand::prepareProcessGroup(process);
+    }
     process->setProcessChannelMode(QProcess::SeparateChannels);
     if (!workingDir.isEmpty()) {
         process->setWorkingDirectory(workingDir);
@@ -305,6 +314,9 @@ QSocMonitorTaskSource::StartResult QSocMonitorTaskSource::startProcess(
         QDir(QFileInfo(run->outputPath).absolutePath()).removeRecursively();
         delete run;
         return {false, {}, {}, err};
+    }
+    if (!remote) {
+        run->processGroupId = process->processId();
     }
     if (!input.isEmpty()) {
         process->write(input);
@@ -398,12 +410,21 @@ bool QSocMonitorTaskSource::stop(const QString &taskId, const QString &reason)
     run->stopping = true;
     run->status   = QStringLiteral("stopped");
     if (run->process != nullptr && run->process->state() != QProcess::NotRunning) {
-        run->process->terminate();
-        if (!run->process->waitForFinished(1000)) {
-            run->process->kill();
-            run->process->waitForFinished(1000);
+        if (!QSocShellCommand::terminateProcessGroup(run->processGroupId)) {
+            run->process->terminate();
         }
+        const bool exited = run->process->waitForFinished(1000);
+        if (!exited || QSocShellCommand::processGroupRunning(run->processGroupId)) {
+            QSocShellCommand::killProcessGroup(run->processGroupId);
+            if (!exited) {
+                run->process->kill();
+                run->process->waitForFinished(1000);
+            }
+        }
+    } else if (QSocShellCommand::processGroupRunning(run->processGroupId)) {
+        QSocShellCommand::killProcessGroup(run->processGroupId);
     }
+    run->processGroupId = 0;
     flushPartial(run);
     flushOverflow(run);
     emitEvent(run, QStringLiteral("task_notification"), QStringLiteral("stopped"), reason);
@@ -416,6 +437,24 @@ void QSocMonitorTaskSource::stopAll()
     const auto ids = runs_.keys();
     for (const QString &id : ids) {
         stop(id, QStringLiteral("session ending"));
+    }
+}
+
+void QSocMonitorTaskSource::killAllForExit()
+{
+    for (const QSocMonitorTaskSource *instance : std::as_const(liveInstances_)) {
+        if (instance == nullptr) {
+            continue;
+        }
+        for (const Run *run : std::as_const(instance->runs_)) {
+            if (run == nullptr || run->remote) {
+                continue;
+            }
+            if (!QSocShellCommand::killProcessGroup(run->processGroupId) && run->process != nullptr
+                && run->process->state() != QProcess::NotRunning) {
+                run->process->kill();
+            }
+        }
     }
 }
 
