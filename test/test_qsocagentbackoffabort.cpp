@@ -223,6 +223,11 @@ public:
              QByteArray::fromStdString(response.dump())});
     }
 
+    void enqueueRaw(const QByteArray &contentType, QByteArray body)
+    {
+        responses_.enqueue({200, contentType, std::move(body)});
+    }
+
     void enqueueHeldRequest() { responses_.enqueue({200, {}, {}, true}); }
 
     void setRequestObserver(std::function<void(int)> observer)
@@ -2258,6 +2263,205 @@ private slots:
         QCOMPARE(observed.requests, quint64(2));
         QCOMPARE(observed.inputTokens, qint64(273));
         QCOMPARE(observed.outputTokens, qint64(86));
+    }
+
+    void rejectedReplyUsageAcrossApis_data()
+    {
+        QTest::addColumn<int>("api");
+        QTest::addColumn<bool>("streaming");
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("chat-filter-stream")
+            << static_cast<int>(LLMApi::OpenAIChat) << true << QStringLiteral("content_filter");
+        QTest::newRow("chat-filter-sync")
+            << static_cast<int>(LLMApi::OpenAIChat) << false << QStringLiteral("content_filter");
+        QTest::newRow("chat-bad-args-stream")
+            << static_cast<int>(LLMApi::OpenAIChat) << true << QStringLiteral("non_object_args");
+        QTest::newRow("chat-bad-args-sync")
+            << static_cast<int>(LLMApi::OpenAIChat) << false << QStringLiteral("non_object_args");
+        QTest::newRow("responses-filter-stream") << static_cast<int>(LLMApi::OpenAIResponses)
+                                                 << true << QStringLiteral("content_filter");
+        QTest::newRow("responses-filter-sync") << static_cast<int>(LLMApi::OpenAIResponses) << false
+                                               << QStringLiteral("content_filter");
+        QTest::newRow("responses-empty-stream")
+            << static_cast<int>(LLMApi::OpenAIResponses) << true << QStringLiteral("empty_output");
+        QTest::newRow("responses-empty-sync")
+            << static_cast<int>(LLMApi::OpenAIResponses) << false << QStringLiteral("empty_output");
+        QTest::newRow("anthropic-refusal-stream")
+            << static_cast<int>(LLMApi::AnthropicMessages) << true << QStringLiteral("refusal");
+        QTest::newRow("anthropic-refusal-sync")
+            << static_cast<int>(LLMApi::AnthropicMessages) << false << QStringLiteral("refusal");
+    }
+
+    void rejectedReplyUsageAcrossApis()
+    {
+        QFETCH(int, api);
+        QFETCH(bool, streaming);
+        QFETCH(QString, kind);
+        MockServer server;
+        QVERIFY(server.listen());
+
+        const auto llmApi           = static_cast<LLMApi>(api);
+        int        expectedRequests = 1;
+        qint64     expectedInput    = 0;
+        qint64     expectedOutput   = 0;
+        qint64     expectedCached   = 0;
+
+        if (llmApi == LLMApi::OpenAIChat && kind == QStringLiteral("content_filter")) {
+            const json usage
+                = {{"prompt_tokens", 180},
+                   {"completion_tokens", 45},
+                   {"prompt_tokens_details", {{"cached_tokens", 100}}}};
+            expectedInput  = 180;
+            expectedOutput = 45;
+            expectedCached = 100;
+            if (streaming) {
+                server.enqueueStream(QStringLiteral("blocked"), usage, "content_filter");
+            } else {
+                server.enqueueCompletion(QStringLiteral("blocked"), usage, "content_filter");
+            }
+        } else if (llmApi == LLMApi::OpenAIChat && kind == QStringLiteral("non_object_args")) {
+            json calls                        = buildToolCalls({QStringLiteral("probe")});
+            calls[0]["function"]["arguments"] = "[]";
+            const json usage                  = {{"prompt_tokens", 210}, {"completion_tokens", 60}};
+            expectedInput                     = 210;
+            expectedOutput                    = 60;
+            if (streaming) {
+                const json chunk = {
+                    {"choices",
+                     json::array(
+                         {{{"delta", {{"tool_calls", calls}}}, {"finish_reason", "tool_calls"}}})}};
+                const json usageChunk = {{"choices", json::array()}, {"usage", usage}};
+                QByteArray body       = QByteArrayLiteral("data: ")
+                                        + QByteArray::fromStdString(chunk.dump())
+                                        + QByteArrayLiteral("\n\ndata: ")
+                                        + QByteArray::fromStdString(usageChunk.dump())
+                                        + QByteArrayLiteral("\n\ndata: [DONE]\n\n");
+                server.enqueueRaw(QByteArrayLiteral("text/event-stream"), std::move(body));
+            } else {
+                const json body
+                    = {{"choices",
+                        json::array(
+                            {{{"message",
+                               {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", calls}}},
+                              {"finish_reason", "tool_calls"}}})},
+                       {"usage", usage}};
+                server.enqueueRaw(
+                    QByteArrayLiteral("application/json"), QByteArray::fromStdString(body.dump()));
+            }
+        } else if (llmApi == LLMApi::OpenAIResponses) {
+            const json usage
+                = {{"input_tokens", 300},
+                   {"output_tokens", 50},
+                   {"input_tokens_details", {{"cached_tokens", 120}}}};
+            expectedInput  = 300;
+            expectedOutput = 50;
+            expectedCached = 120;
+            json response;
+            if (kind == QStringLiteral("content_filter")) {
+                response
+                    = {{"id", "resp_1"},
+                       {"status", "incomplete"},
+                       {"incomplete_details", {{"reason", "content_filter"}}},
+                       {"output", json::array()},
+                       {"usage", usage}};
+            } else {
+                response
+                    = {{"id", "resp_1"},
+                       {"status", "completed"},
+                       {"output", json::array()},
+                       {"usage", usage}};
+            }
+            if (streaming) {
+                const std::string eventType = kind == QStringLiteral("content_filter")
+                                                  ? "response.incomplete"
+                                                  : "response.completed";
+                const json        event     = {{"type", eventType}, {"response", response}};
+                QByteArray        body      = QByteArrayLiteral("data: ")
+                                              + QByteArray::fromStdString(event.dump())
+                                              + QByteArrayLiteral("\n\n");
+                server.enqueueRaw(QByteArrayLiteral("text/event-stream"), body);
+                if (kind == QStringLiteral("empty_output")) {
+                    /* EmptyResponse triggers one automatic correction retry. */
+                    server.enqueueRaw(QByteArrayLiteral("text/event-stream"), std::move(body));
+                    expectedRequests = 2;
+                    expectedInput *= 2;
+                    expectedOutput *= 2;
+                    expectedCached *= 2;
+                }
+            } else {
+                server.enqueueRaw(
+                    QByteArrayLiteral("application/json"),
+                    QByteArray::fromStdString(response.dump()));
+            }
+        } else if (llmApi == LLMApi::AnthropicMessages) {
+            expectedInput  = 220;
+            expectedOutput = 30;
+            expectedCached = 160;
+            if (streaming) {
+                const json start
+                    = {{"type", "message_start"},
+                       {"message",
+                        {{"usage",
+                          {{"input_tokens", 40},
+                           {"cache_read_input_tokens", 160},
+                           {"cache_creation_input_tokens", 20}}}}}};
+                const json delta
+                    = {{"type", "message_delta"},
+                       {"delta", {{"stop_reason", "refusal"}}},
+                       {"usage", {{"output_tokens", 30}}}};
+                const json stop = {{"type", "message_stop"}};
+                QByteArray body = QByteArrayLiteral("data: ")
+                                  + QByteArray::fromStdString(start.dump())
+                                  + QByteArrayLiteral("\n\ndata: ")
+                                  + QByteArray::fromStdString(delta.dump())
+                                  + QByteArrayLiteral("\n\ndata: ")
+                                  + QByteArray::fromStdString(stop.dump())
+                                  + QByteArrayLiteral("\n\n");
+                server.enqueueRaw(QByteArrayLiteral("text/event-stream"), std::move(body));
+            } else {
+                const json body
+                    = {{"id", "msg_1"},
+                       {"type", "message"},
+                       {"role", "assistant"},
+                       {"content", json::array()},
+                       {"stop_reason", "refusal"},
+                       {"usage",
+                        {{"input_tokens", 40},
+                         {"cache_read_input_tokens", 160},
+                         {"cache_creation_input_tokens", 20},
+                         {"output_tokens", 30}}}};
+                server.enqueueRaw(
+                    QByteArrayLiteral("application/json"), QByteArray::fromStdString(body.dump()));
+            }
+        }
+
+        QLLMService    service;
+        LLMModelConfig endpoint;
+        endpoint.name    = QStringLiteral("usage-test");
+        endpoint.url     = server.url().toString();
+        endpoint.model   = QStringLiteral("test-model");
+        endpoint.api     = llmApi;
+        endpoint.timeout = 10000;
+        service.setModel(endpoint);
+
+        QSocToolRegistry registry;
+        auto             config = testConfig();
+        config.maxRetries       = 0;
+        QSocAgent agent(nullptr, &service, &registry, config);
+        if (streaming) {
+            QSignalSpy errors(&agent, &QSocAgent::runError);
+            agent.runStream(QStringLiteral("check"));
+            QTRY_COMPARE_WITH_TIMEOUT(errors.count(), 1, 5000);
+        } else {
+            QVERIFY(agent.run(QStringLiteral("check")).startsWith(QStringLiteral("Error:")));
+        }
+
+        QCOMPARE(server.requestCount(), expectedRequests);
+        const auto observed = agent.observedUsage();
+        QCOMPARE(observed.requests, quint64(expectedRequests));
+        QCOMPARE(observed.inputTokens, expectedInput);
+        QCOMPARE(observed.outputTokens, expectedOutput);
+        QCOMPARE(observed.cachedTokens, expectedCached);
     }
 
     void aSecondIncompleteCallStops()

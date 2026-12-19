@@ -1994,13 +1994,13 @@ QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run, 
 
     /* Check for errors */
     if (const auto error = response.find("error"); error != response.end() && error->is_string()) {
-        if (response.value("incomplete_reply", false)) {
-            if (response.contains("usage"))
-                owner->requestUsage_.complete(run->requestGeneration, response.at("usage"), false);
-            if (agentConfig.maxRetries > 0 && !run->recovery.corrected) {
-                run->recovery.corrected = true;
-                return IterationResult::RestartPreparation;
-            }
+        if (response.contains("usage") && response.at("usage").is_object()) {
+            owner->requestUsage_.complete(run->requestGeneration, response.at("usage"), false);
+        }
+        if (response.value("incomplete_reply", false) && agentConfig.maxRetries > 0
+            && !run->recovery.corrected) {
+            run->recovery.corrected = true;
+            return IterationResult::RestartPreparation;
         }
         const QString errorMsg = QString::fromStdString(error->get<std::string>());
         QSocConsole::warn() << "LLM error:" << errorMsg;

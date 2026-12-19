@@ -206,6 +206,24 @@ private slots:
         QCOMPARE(usage.estimateNext(initial), qint64(150));
     }
 
+    void responsesWireUsageCountsCachedTokens()
+    {
+        QSocRequestUsage usage;
+        const auto       initial = request();
+        const json       reported
+            = {{"input_tokens", 500},
+               {"output_tokens", 120},
+               {"input_tokens_details", {{"cached_tokens", 300}}}};
+        QVERIFY(usage.complete(usage.begin(initial), reported, false));
+        const auto observed = usage.observed();
+        QCOMPARE(observed.requests, quint64(1));
+        QCOMPARE(observed.inputTokens, qint64(500));
+        QCOMPARE(observed.outputTokens, qint64(120));
+        QCOMPARE(observed.cachedTokens, qint64(300));
+        QCOMPARE(observed.cacheEligibleInputTokens, qint64(500));
+        QCOMPARE(observed.cacheReportedRequests, quint64(1));
+    }
+
     void countMismatchKeepsIntegerTolerance()
     {
         constexpr qint64 base      = qint64{1} << 55;

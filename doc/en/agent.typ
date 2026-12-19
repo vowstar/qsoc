@@ -1969,7 +1969,7 @@ non-zero exit, empty output, or timeout clears the row. Refreshes fire
 at startup, after each turn, and on `/model` or `/effort`, debounced so
 rapid changes run the command once.
 The cumulative input and output totals include usage received for
-truncated replies, even when qsoc retries. Recovery does not wait for
+truncated or rejected replies, even when qsoc retries. Recovery does not wait for
 a later usage event. Discarded drafts do not increase the context estimate.
 
 The key is read from the user and system configuration layers only. A

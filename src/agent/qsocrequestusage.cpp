@@ -219,7 +219,9 @@ bool QSocRequestUsage::complete(quint64 generation, const json &usage, bool acce
         return false;
     }
     std::optional<qint64> cached;
-    const auto            details = usage.find("prompt_tokens_details");
+    const auto            details = usage.contains("prompt_tokens_details")
+                                        ? usage.find("prompt_tokens_details")
+                                        : usage.find("input_tokens_details");
     if (details != usage.end() && details->is_object()) {
         cached = count(*details, "cached_tokens");
     }

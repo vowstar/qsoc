@@ -618,6 +618,24 @@ private slots:
         QVERIFY(waitForNoReplies(&service));
     }
 
+    void contentFilterDoesNotWaitForAUsageTrailer()
+    {
+        MockHttpServer server;
+        QVERIFY(server.listen());
+        const auto body = dataLine(
+            {{"choices", json::array({{{"finish_reason", "content_filter"}}})}});
+        server.enqueue({QByteArrayLiteral("text/event-stream"), body, 0, true});
+        QLLMService service;
+        service.setModel(endpointFor(server));
+        StreamEvents events;
+        recordStreamEvents(&service, &events);
+        service.sendChatCompletionStream(json::array());
+        QVERIFY(waitUntil([&] { return !events.errors.isEmpty(); }));
+        QVERIFY(events.errors.first().contains(QStringLiteral("filter")));
+        QVERIFY(events.completed.isEmpty());
+        QVERIFY(waitForNoReplies(&service));
+    }
+
     void manySmallEventsCanShareOneRead()
     {
         MockHttpServer server;

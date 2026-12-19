@@ -40,20 +40,21 @@ struct QLLMService::StreamState
     qsizetype                   reasoningSinceScan = 0;
     QString                     responsesRoute;
     json                        responsesCompletion;
-    quint64                     generation         = 0;
-    bool                        reasoningMode      = false;
-    bool                        rawChatReasoning   = false;
-    bool                        hasText            = false;
-    bool                        consumeScheduled   = false;
-    bool                        processing         = false;
-    bool                        replyFinished      = false;
-    bool                        transportFailed    = false;
-    bool                        sawAssistantChoice = false;
-    bool                        onlyKeepalives     = true;
-    bool                        firstStreamLine    = true;
-    bool                        skipStreamLf       = false;
-    json                        usage              = json::object();
-    StreamOutcome               outcome            = StreamOutcome::Active;
+    quint64                     generation            = 0;
+    bool                        reasoningMode         = false;
+    bool                        rawChatReasoning      = false;
+    bool                        hasText               = false;
+    bool                        consumeScheduled      = false;
+    bool                        processing            = false;
+    bool                        replyFinished         = false;
+    bool                        transportFailed       = false;
+    bool                        sawAssistantChoice    = false;
+    bool                        onlyKeepalives        = true;
+    bool                        firstStreamLine       = true;
+    bool                        skipStreamLf          = false;
+    bool                        awaitingBufferedUsage = false;
+    json                        usage                 = json::object();
+    StreamOutcome               outcome               = StreamOutcome::Active;
     QLLMDiagnostics::RequestPtr observation;
     /* Set for an anthropic-messages entry; owns the reply state then. */
     std::optional<QLLMAnthropic::StreamDecoder> anthropic;
@@ -1892,7 +1893,7 @@ void QLLMService::consumeStream(const QPointer<QLLMService> &owner, const Stream
     if (!isStreamActive(owner, state)) {
         return;
     }
-    if (state->errorDetails.incompleteReply()) {
+    if (state->awaitingBufferedUsage) {
         failStream(owner, state, state->terminalError);
         return;
     }
@@ -1972,9 +1973,9 @@ void QLLMService::failStream(
         && !state->messageArgumentBytes.isEmpty()) {
         state->errorDetails.kind = QLLMStreamFailure::IncompleteToolCall;
     }
-    if (state->errorDetails.incompleteReply()) {
-        state->errorDetails.usage = state->anthropic ? state->anthropic->rawUsage()
-                                                     : std::move(state->usage);
+    json reportedUsage = state->anthropic ? state->anthropic->rawUsage() : std::move(state->usage);
+    if (reportedUsage.is_object() && !reportedUsage.empty()) {
+        state->errorDetails.usage = std::move(reportedUsage);
     }
     stopStreamReply(owner, state);
     if (!owner.isNull()) {
@@ -2194,8 +2195,8 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
         return ParseResult::Malformed;
     }
 
-    /* Only consume a usage trailer already buffered after a length marker. */
-    if (state->errorDetails.incompleteReply()) {
+    /* Only consume a usage trailer already buffered after a terminal finish reason. */
+    if (state->awaitingBufferedUsage) {
         if (chunk.contains("usage") && chunk["usage"].is_object())
             state->usage = std::move(chunk["usage"]);
         return ParseResult::ProviderError;
@@ -2262,8 +2263,10 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
                 || (delta.contains("tool_calls") && !delta["tool_calls"].empty())))
             state->errorDetails.kind = QLLMStreamFailure::IncompleteToolCall;
         state->terminalError = error;
-        if (limited && state->usage.empty() && !state->buffer.isEmpty())
+        if (state->usage.empty() && !state->buffer.isEmpty()) {
+            state->awaitingBufferedUsage = true;
             return ParseResult::NeedMore;
+        }
         return ParseResult::ProviderError;
     }
 
