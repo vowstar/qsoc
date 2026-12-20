@@ -4,6 +4,6 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 /* Version of the application. */
-#define QSOC_VERSION "2.16.5"
+#define QSOC_VERSION "2.16.6"
 
 #endif // CONFIG_H
