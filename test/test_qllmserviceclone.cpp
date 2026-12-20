@@ -1591,14 +1591,20 @@ private slots:
         llm.setModel(endpoint);
         StreamEvents events;
         recordStreamEvents(&llm, &events);
-        auto failure = QLLMStreamFailure::Other;
+        auto failure        = QLLMStreamFailure::Other;
+        bool hitOutputLimit = false;
         connect(&llm, &QLLMService::streamError, &events, [&](const QString &, QLLMStreamError error) {
-            failure = error.kind;
+            failure        = error.kind;
+            hitOutputLimit = error.hitOutputLimit();
         });
         llm.sendChatCompletionStream(json::array(), json::array());
         QVERIFY(waitUntil([&] { return !events.errors.empty() || !events.completed.empty(); }));
         QCOMPARE(events.errors.size(), 1);
         QCOMPARE(failure, expected);
+        QCOMPARE(
+            hitOutputLimit,
+            expected == QLLMStreamFailure::OutputLimit
+                || expected == QLLMStreamFailure::IncompleteToolCall);
         QVERIFY(events.completed.empty());
     }
 

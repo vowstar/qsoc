@@ -107,6 +107,7 @@ public:
         qint64 notBeforeMs = 0;
         int    compactions = 0;
         bool   corrected   = false;
+        bool   outputLimit = false;
     };
     StreamRecovery streamRecovery() const;
     void           restoreStreamRecovery(StreamRecovery recovery);
@@ -1329,7 +1330,10 @@ private:
         const ActiveRunPtr &run, const QString &error, int delayMs, int attempt, int maxAttempts);
     bool hasResponseText(const ActiveRunPtr &run) const;
     void retryStreamWithCorrection(
-        const ActiveRunPtr &run, const QString &error, bool allowPartialText = false);
+        const ActiveRunPtr &run,
+        const QString      &error,
+        bool                allowPartialText = false,
+        bool                outputLimit      = false);
 
     /**
      * @brief Handle reasoning chunk from LLM

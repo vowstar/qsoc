@@ -641,6 +641,7 @@ bool QSocAgent::drainQueuedRequests(const ActiveRunPtr &run)
             return false;
         }
         run->recovery.corrected   = false;
+        run->recovery.outputLimit = false;
         run->recovery.compactions = 0;
         run->transportRetries     = 0;
         owner->addUserRequest(request);
@@ -1298,18 +1299,37 @@ bool QSocAgent::hasResponseText(const ActiveRunPtr &run) const
 }
 
 void QSocAgent::retryStreamWithCorrection(
-    const ActiveRunPtr &run, const QString &error, bool allowPartialText)
+    const ActiveRunPtr &run, const QString &error, bool allowPartialText, bool outputLimit)
 {
     if (run->recovery.corrected || (!allowPartialText && hasResponseText(run))) {
         finishStreamRun(run, RunOutcome::Error, error);
         return;
     }
     streamFinalContent.truncate(run->responseStart);
-    run->recovery.corrected = true;
+    run->recovery.corrected   = true;
+    run->recovery.outputLimit = outputLimit;
     scheduleStreamRetry(run, error, 0, 1, 1);
 }
 
 namespace {
+
+QString correctionReminder(bool outputLimit)
+{
+    if (outputLimit) {
+        return QStringLiteral(
+            "The previous reply hit the output length limit and was truncated. "
+            "Use completed tool results and do not repeat completed actions. "
+            "Take one smaller step allowed by the current mode: for large files, "
+            "write a smaller skeleton with write_file and expand it incrementally "
+            "with edit_file instead of emitting the whole file in one call. "
+            "Send at most one tool call with complete JSON arguments.");
+    }
+    return QStringLiteral(
+        "The previous attempt ended without a result. Use completed tool results. "
+        "Do not repeat completed actions. Aim for a reply under 200 words or take "
+        "one smaller step allowed by the current mode. Send at most one tool call "
+        "with complete JSON arguments.");
+}
 
 bool isContextOverflowError(const QString &error)
 {
@@ -1397,7 +1417,7 @@ void QSocAgent::handleStreamError(const QString &error, QLLMStreamError details)
     if (!details.usage.empty())
         owner->requestUsage_.complete(run->requestGeneration, details.usage, false);
     if (details.incompleteReply() && owner->agentConfig.maxRetries > 0) {
-        owner->retryStreamWithCorrection(run, error, true);
+        owner->retryStreamWithCorrection(run, error, true, details.hitOutputLimit());
         return;
     }
     if (owner->hasResponseText(run)) {
@@ -2021,7 +2041,8 @@ QSocAgent::IterationResult QSocAgent::processIteration(const ActiveRunPtr &run, 
         }
         if (response.value("incomplete_reply", false) && agentConfig.maxRetries > 0
             && !run->recovery.corrected) {
-            run->recovery.corrected = true;
+            run->recovery.corrected   = true;
+            run->recovery.outputLimit = response.value("output_limit", false);
             return IterationResult::RestartPreparation;
         }
         const QString errorMsg = QString::fromStdString(error->get<std::string>());
@@ -4226,12 +4247,8 @@ json QSocAgent::wireMessages(const QString &systemPrompt) const
     }
     injectPerTurnReminders(wire);
     if (activeRun_ && activeRun_->recovery.corrected) {
-        const auto correction = QStringLiteral(
-            "The previous attempt ended without a result. Use completed tool results. "
-            "Do not repeat completed actions. Aim for a reply under 200 words or take "
-            "one smaller step allowed by the current mode. Send at most one tool call "
-            "with complete JSON arguments.");
-        const auto service = activeRun_->llm;
+        const QString correction = correctionReminder(activeRun_->recovery.outputLimit);
+        const auto    service    = activeRun_->llm;
         if (service && service->getCurrentModelConfig().api == LLMApi::OpenAIResponses)
             wire.push_back({{"role", "developer"}, {"content", wrapSystemReminder(correction)}});
         else if (agentConfig.isSubAgent)

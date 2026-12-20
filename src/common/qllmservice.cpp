@@ -1987,9 +1987,11 @@ void QLLMService::failStream(
     if (owner.isNull() || !owner->claimTerminal(state, StreamOutcome::Failed)) {
         return;
     }
-    if (state->errorDetails.kind == QLLMStreamFailure::OutputLimit
-        && !state->messageArgumentBytes.isEmpty()) {
-        state->errorDetails.kind = QLLMStreamFailure::IncompleteToolCall;
+    if (state->errorDetails.kind == QLLMStreamFailure::OutputLimit) {
+        state->errorDetails.outputLimit = true;
+        if (!state->messageArgumentBytes.isEmpty()) {
+            state->errorDetails.kind = QLLMStreamFailure::IncompleteToolCall;
+        }
     }
     json reportedUsage = state->anthropic ? state->anthropic->rawUsage() : std::move(state->usage);
     if (reportedUsage.is_object() && !reportedUsage.empty()) {
@@ -2275,11 +2277,13 @@ QLLMService::ParseResult QLLMService::parseStreamLine(
                                                                                 : emptyDelta;
 
     if (const auto error = finishReasonError(choice, &state->errorDetails.kind); !error.isEmpty()) {
-        const bool limited = state->errorDetails.kind == QLLMStreamFailure::OutputLimit;
-        if (limited
-            && (!state->toolCalls.isEmpty()
-                || (delta.contains("tool_calls") && !delta["tool_calls"].empty())))
-            state->errorDetails.kind = QLLMStreamFailure::IncompleteToolCall;
+        if (state->errorDetails.kind == QLLMStreamFailure::OutputLimit) {
+            state->errorDetails.outputLimit = true;
+            if (!state->toolCalls.isEmpty()
+                || (delta.contains("tool_calls") && !delta["tool_calls"].empty())) {
+                state->errorDetails.kind = QLLMStreamFailure::IncompleteToolCall;
+            }
+        }
         state->terminalError = error;
         if (state->usage.empty() && !state->buffer.isEmpty()) {
             state->awaitingBufferedUsage = true;
@@ -2911,12 +2915,16 @@ json QLLMService::sendChatCompletionTo(
                     observation->finish(QLLMDiagnostics::Outcome::Cancelled);
                 return {{"error", "Request cancelled"}};
             }
-            json error = {{"error", validationError.toStdString()}};
-            if (failure == QLLMStreamFailure::OutputLimit
-                || failure == QLLMStreamFailure::IncompleteToolCall
-                || (endpoint.api == LLMApi::OpenAIResponses
-                    && response.value("incomplete_reply", false)))
+            json       error          = {{"error", validationError.toStdString()}};
+            const bool hitOutputLimit = failure == QLLMStreamFailure::OutputLimit
+                                        || (endpoint.api == LLMApi::OpenAIResponses
+                                            && response.value("incomplete_reply", false));
+            if (hitOutputLimit || failure == QLLMStreamFailure::IncompleteToolCall) {
                 error["incomplete_reply"] = true;
+            }
+            if (hitOutputLimit) {
+                error["output_limit"] = true;
+            }
             const json::json_pointer finish("/choices/0/finish_reason");
             if (response.contains(finish) && response.at(finish).is_string())
                 error["finish_reason"] = response.at(finish);

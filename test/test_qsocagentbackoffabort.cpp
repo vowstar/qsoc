@@ -2265,6 +2265,203 @@ private slots:
         QVERIFY(history.dump().find("one smaller step") == std::string::npos);
     }
 
+    void correctionPromptMatchesFailureReason_data()
+    {
+        QTest::addColumn<int>("api");
+        QTest::addColumn<bool>("streaming");
+        QTest::addColumn<QString>("scenario");
+        QTest::addColumn<bool>("expectOutputLimit");
+        QTest::newRow("chat-text-limit-stream")
+            << static_cast<int>(LLMApi::OpenAIChat) << true << QStringLiteral("text_limit") << true;
+        QTest::newRow("chat-tool-limit-stream")
+            << static_cast<int>(LLMApi::OpenAIChat) << true << QStringLiteral("tool_limit") << true;
+        QTest::newRow("chat-text-limit-sync") << static_cast<int>(LLMApi::OpenAIChat) << false
+                                              << QStringLiteral("text_limit") << true;
+        QTest::newRow("chat-tool-limit-sync") << static_cast<int>(LLMApi::OpenAIChat) << false
+                                              << QStringLiteral("tool_limit") << true;
+        QTest::newRow("responses-limit-stream") << static_cast<int>(LLMApi::OpenAIResponses) << true
+                                                << QStringLiteral("responses_limit") << true;
+        QTest::newRow("responses-limit-sync") << static_cast<int>(LLMApi::OpenAIResponses) << false
+                                              << QStringLiteral("responses_limit") << true;
+        QTest::newRow("anthropic-tool-limit-stream")
+            << static_cast<int>(LLMApi::AnthropicMessages) << true
+            << QStringLiteral("anthropic_tool_limit") << true;
+        QTest::newRow("chat-incomplete-tool-stream") << static_cast<int>(LLMApi::OpenAIChat) << true
+                                                     << QStringLiteral("incomplete_tool") << false;
+        QTest::newRow("chat-incomplete-tool-sync") << static_cast<int>(LLMApi::OpenAIChat) << false
+                                                   << QStringLiteral("incomplete_tool") << false;
+        QTest::newRow("empty-response-stream") << static_cast<int>(LLMApi::OpenAIChat) << true
+                                               << QStringLiteral("empty_response") << false;
+        QTest::newRow("thinking-loop-stream") << static_cast<int>(LLMApi::OpenAIChat) << true
+                                              << QStringLiteral("thinking_loop") << false;
+    }
+
+    void correctionPromptMatchesFailureReason()
+    {
+        QFETCH(int, api);
+        QFETCH(bool, streaming);
+        QFETCH(QString, scenario);
+        QFETCH(bool, expectOutputLimit);
+
+        MockServer server;
+        QVERIFY(server.listen());
+        const auto llmApi = static_cast<LLMApi>(api);
+
+        if (scenario == QStringLiteral("text_limit")) {
+            if (streaming) {
+                server.enqueueStream(QStringLiteral("truncated draft"), nullptr, "length");
+                server.enqueueStream(QStringLiteral("done"));
+            } else {
+                server.enqueueCompletion(QStringLiteral("truncated draft"), nullptr, "length");
+                server.enqueueCompletion(QStringLiteral("done"));
+            }
+        } else if (
+            scenario == QStringLiteral("tool_limit")
+            || scenario == QStringLiteral("incomplete_tool")) {
+            const QString finish = scenario == QStringLiteral("tool_limit")
+                                       ? QStringLiteral("length")
+                                       : QStringLiteral("tool_calls");
+            json          draft  = {{"content", nullptr}};
+            draft["tool_calls"]  = buildToolCalls({QStringLiteral("write_file")});
+            draft["tool_calls"][0]["function"]["arguments"] = "{\"path\":\"a.v\",\"content\":\"cut";
+            if (streaming) {
+                server.enqueueDeltas({draft}, finish, true);
+                server.enqueueStream(QStringLiteral("done"));
+            } else {
+                server.enqueueRawToolCompletion(nullptr, draft, finish);
+                server.enqueueCompletion(QStringLiteral("done"));
+            }
+        } else if (scenario == QStringLiteral("responses_limit")) {
+            const json incomplete
+                = {{"id", "resp_1"},
+                   {"status", "incomplete"},
+                   {"incomplete_details", {{"reason", "max_output_tokens"}}},
+                   {"output", json::array()}};
+            const json done
+                = {{"id", "resp_2"},
+                   {"status", "completed"},
+                   {"output",
+                    json::array(
+                        {{{"type", "message"},
+                          {"role", "assistant"},
+                          {"content",
+                           json::array({{{"type", "output_text"}, {"text", "done"}}})}}})}};
+            if (streaming) {
+                const json added
+                    = {{"type", "response.output_item.added"},
+                       {"output_index", 0},
+                       {"item",
+                        {{"type", "function_call"}, {"name", "write_file"}, {"call_id", "call_1"}}}};
+                const json end        = {{"type", "response.incomplete"}, {"response", incomplete}};
+                QByteArray firstBody  = QByteArrayLiteral("data: ")
+                                        + QByteArray::fromStdString(added.dump())
+                                        + QByteArrayLiteral("\n\ndata: ")
+                                        + QByteArray::fromStdString(end.dump())
+                                        + QByteArrayLiteral("\n\n");
+                const json completed  = {{"type", "response.completed"}, {"response", done}};
+                QByteArray secondBody = QByteArrayLiteral("data: ")
+                                        + QByteArray::fromStdString(completed.dump())
+                                        + QByteArrayLiteral("\n\n");
+                server.enqueueRaw(QByteArrayLiteral("text/event-stream"), std::move(firstBody));
+                server.enqueueRaw(QByteArrayLiteral("text/event-stream"), std::move(secondBody));
+            } else {
+                server.enqueueRaw(
+                    QByteArrayLiteral("application/json"),
+                    QByteArray::fromStdString(incomplete.dump()));
+                server.enqueueRaw(
+                    QByteArrayLiteral("application/json"), QByteArray::fromStdString(done.dump()));
+            }
+        } else if (scenario == QStringLiteral("anthropic_tool_limit")) {
+            const json start = {{"type", "message_start"}, {"message", json::object()}};
+            const json tool
+                = {{"type", "content_block_start"},
+                   {"index", 0},
+                   {"content_block",
+                    {{"type", "tool_use"},
+                     {"id", "toolu_1"},
+                     {"name", "write_file"},
+                     {"input", json::object()}}}};
+            const json limit
+                = {{"type", "message_delta"}, {"delta", {{"stop_reason", "max_tokens"}}}};
+            const json stop = {{"type", "message_stop"}};
+            QByteArray firstBody
+                = QByteArrayLiteral("data: ") + QByteArray::fromStdString(start.dump())
+                  + QByteArrayLiteral("\n\ndata: ") + QByteArray::fromStdString(tool.dump())
+                  + QByteArrayLiteral("\n\ndata: ") + QByteArray::fromStdString(limit.dump())
+                  + QByteArrayLiteral("\n\ndata: ") + QByteArray::fromStdString(stop.dump())
+                  + QByteArrayLiteral("\n\n");
+            const json textBlock
+                = {{"type", "content_block_start"},
+                   {"index", 0},
+                   {"content_block", {{"type", "text"}, {"text", ""}}}};
+            const json textDelta
+                = {{"type", "content_block_delta"},
+                   {"index", 0},
+                   {"delta", {{"type", "text_delta"}, {"text", "done"}}}};
+            const json doneDelta
+                = {{"type", "message_delta"}, {"delta", {{"stop_reason", "end_turn"}}}};
+            QByteArray secondBody
+                = QByteArrayLiteral("data: ") + QByteArray::fromStdString(start.dump())
+                  + QByteArrayLiteral("\n\ndata: ") + QByteArray::fromStdString(textBlock.dump())
+                  + QByteArrayLiteral("\n\ndata: ") + QByteArray::fromStdString(textDelta.dump())
+                  + QByteArrayLiteral("\n\ndata: ") + QByteArray::fromStdString(doneDelta.dump())
+                  + QByteArrayLiteral("\n\ndata: ") + QByteArray::fromStdString(stop.dump())
+                  + QByteArrayLiteral("\n\n");
+            server.enqueueRaw(QByteArrayLiteral("text/event-stream"), std::move(firstBody));
+            server.enqueueRaw(QByteArrayLiteral("text/event-stream"), std::move(secondBody));
+        } else if (scenario == QStringLiteral("empty_response")) {
+            server.enqueueDeltas(
+                {json{{"reasoning_content", "No answer yet."}}}, QStringLiteral("stop"), true);
+            server.enqueueStream(QStringLiteral("done"));
+        } else if (scenario == QStringLiteral("thinking_loop")) {
+            const QString loop = QStringLiteral("I am still checking RTL logs.\n").repeated(36);
+            server.enqueueDeltas(
+                {json{{"reasoning_content", loop.toStdString()}}}, QStringLiteral("stop"), true);
+            server.enqueueStream(QStringLiteral("done"));
+        }
+
+        QLLMService service;
+        configureService(service, server);
+        auto endpoint         = service.getCurrentModelConfig();
+        endpoint.api          = llmApi;
+        endpoint.rawReasoning = true;
+        service.setModel(endpoint);
+
+        QSocToolRegistry registry;
+        auto             config = testConfig();
+        config.maxRetries       = 1;
+        QSocAgent agent(nullptr, &service, &registry, config);
+        if (streaming) {
+            QSignalSpy completed(&agent, &QSocAgent::runComplete);
+            QSignalSpy errors(&agent, &QSocAgent::runError);
+            agent.runStream(QStringLiteral("generate file"));
+            QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 5000);
+            QCOMPARE(errors.count(), 0);
+            QCOMPARE(completed.first().at(0).toString(), QStringLiteral("done"));
+        } else {
+            QCOMPARE(agent.run(QStringLiteral("generate file")), QStringLiteral("done"));
+        }
+
+        QCOMPARE(server.requestCount(), 2);
+        const json       parsed   = json::parse(server.requestBody(1).toStdString());
+        const json      &items    = llmApi == LLMApi::OpenAIResponses ? parsed.at("input")
+                                                                      : parsed.at("messages");
+        const QByteArray reminder = QByteArray::fromStdString(items.back().dump());
+        QVERIFY2(reminder.contains("one smaller step"), reminder.constData());
+        if (expectOutputLimit) {
+            QVERIFY2(reminder.contains("output length limit"), reminder.constData());
+            QVERIFY2(reminder.contains("write_file"), reminder.constData());
+            QVERIFY2(reminder.contains("edit_file"), reminder.constData());
+            QVERIFY(!reminder.contains("The previous attempt ended without a result"));
+        } else {
+            QVERIFY2(
+                reminder.contains("The previous attempt ended without a result"),
+                reminder.constData());
+            QVERIFY(!reminder.contains("output length limit"));
+            QVERIFY(!reminder.contains("edit_file"));
+        }
+    }
+
     void truncatedReplyUsage_data()
     {
         QTest::addColumn<bool>("streaming");
