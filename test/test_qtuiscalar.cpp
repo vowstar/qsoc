@@ -39,6 +39,9 @@ private slots:
             QCOMPARE(menu.exec(), 2);
             QCOMPARE(menu.exec(), 0);
             QCOMPARE(menu.exec(), 1);
+            QCOMPARE(menu.exec(), 0);
+            QCOMPARE(menu.exec(), 1);
+            QCOMPARE(menu.exec(), 1);
             menu.setHighlight(0);
             menu.setItems({{"first", {}}, {"second", {}, true}, {"third", {}}});
             QCOMPARE(menu.exec(), 2);
@@ -84,6 +87,9 @@ private slots:
             "\033[<32;1;18M\033[<2;1;18M\033[<0;1;18m" /* drag, right, release */
             "\033[<0;14;20M\033[<0;1;18M"              /* last, first */
             "sec\033[<0;1;19M\033[<0;1;18M"            /* filtered blank, match */
+            "第一🚀\177\r"                             /* delete one Unicode character */
+            "secod\r\r"                                /* first Enter fills the suggestion */
+            "zzz\r\025\r"                              /* no match, clear, restore cursor */
             "\033OB\r\033OA\r"                         /* application cursor keys */
             "th\033[B\r"                               /* filtered index */
             "\033[B\r"                                 /* keyboard */

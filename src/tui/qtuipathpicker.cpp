@@ -391,8 +391,6 @@ QString QTuiPathPicker::exec()
         fflush(stdout);
     };
 
-    renderOverlay();
-
 #ifdef Q_OS_WIN
     HANDLE hStdin    = GetStdHandle(STD_INPUT_HANDLE);
     DWORD  savedMode = 0;
@@ -411,7 +409,6 @@ QString QTuiPathPicker::exec()
 #endif
 
     QString result;
-    bool    done = false;
 
     auto readByte = [&](char *out, int timeoutMs) -> bool {
 #ifdef Q_OS_WIN
@@ -520,13 +517,11 @@ QString QTuiPathPicker::exec()
             return;
         case EntryKind::SelectCurrent:
             result = currentPath;
-            done   = true;
             return;
         case EntryKind::Subdir:
             if (rightPreview.isEmpty()) {
                 /* Terminal directory has no further children, select it. */
                 result = entry.path;
-                done   = true;
             } else {
                 descendTo(entry.path);
             }
@@ -553,102 +548,59 @@ QString QTuiPathPicker::exec()
         jumpBuf.clear();
     };
 
-    while (!done) {
+    while (result.isEmpty()) {
+        renderOverlay();
         char byte = 0;
-        if (!readByte(&byte, -1)) {
+        if (!readByte(&byte, -1) || byte == 0x03)
             break;
-        }
 
-        /* Locate mode owns the keyboard until Enter commits or ESC aborts. */
-        if (jumpMode) {
-#ifdef Q_OS_WIN
-            /* Arrow virtual keys surface as bytes 0..3; ignore while typing. */
-            if ((byte >= 0 && byte <= 2) || byte == 4) {
+        char navigation = 0;
+        if (byte == 0x1B) {
+            char prefix = 0;
+            if (!readByte(&prefix, 50) || (prefix != '[' && prefix != 'O')) {
+                if (!jumpMode)
+                    break;
+                jumpMode = false;
+                jumpBuf.clear();
                 continue;
             }
-#endif
-            if (byte == 0x1B) {
-                char seq[2] = {};
-                if (readByte(&seq[0], 500) && seq[0] == '[') {
-                    readByte(&seq[1], 500); /* swallow the arrow sequence */
-                } else {
-                    jumpMode = false;
-                    jumpBuf.clear();
-                    renderOverlay();
-                }
-            } else if (byte == 0x0D || byte == 0x0A) {
-                commitJump();
-                renderOverlay();
-            } else if (byte == 0x7F || byte == 0x08) {
-                chopUtf8();
-                renderOverlay();
-            } else if (byte == 0x03) {
-                done = true;
-            } else if (static_cast<unsigned char>(byte) >= 0x20) {
-                jumpBuf.append(byte);
-                renderOverlay();
-            }
-            continue;
+            if (!readByte(&navigation, 50))
+                continue;
         }
-
 #ifdef Q_OS_WIN
-        if (byte == 0) {
-            moveUp();
-            renderOverlay();
-            continue;
-        }
-        if (byte == 1) {
-            moveDown();
-            renderOverlay();
-            continue;
-        }
-        if (byte == 2) {
-            goUp();
-            renderOverlay();
-            continue;
-        }
-        if (byte == 4) {
-            activate();
-            renderOverlay();
-            continue;
-        }
+        else if (byte == 0)
+            navigation = 'A';
+        else if (byte == 1)
+            navigation = 'B';
+        else if (byte == 2)
+            navigation = 'D';
+        else if (byte == 4)
+            navigation = 'C';
 #endif
 
-        if (byte == 0x1B) {
-            char seq[2] = {};
-            if (readByte(&seq[0], 500) && seq[0] == '[') {
-                if (readByte(&seq[1], 500)) {
-                    if (seq[1] == 'A') {
-                        moveUp();
-                        renderOverlay();
-                    } else if (seq[1] == 'B') {
-                        moveDown();
-                        renderOverlay();
-                    } else if (seq[1] == 'C') {
-                        activate();
-                        if (!done) {
-                            renderOverlay();
-                        }
-                    } else if (seq[1] == 'D') {
-                        goUp();
-                        renderOverlay();
-                    }
-                }
-            } else {
-                done = true;
-            }
-        } else if (byte == 0x0D || byte == 0x0A) {
+        if (jumpMode) {
+            if (navigation)
+                continue;
+            if (byte == '\r' || byte == '\n')
+                commitJump();
+            else if (byte == 0x7F || byte == 0x08)
+                chopUtf8();
+            else if (static_cast<unsigned char>(byte) >= 0x20)
+                jumpBuf.append(byte);
+            continue;
+        }
+
+        if (navigation == 'A')
+            moveUp();
+        else if (navigation == 'B')
+            moveDown();
+        else if (navigation == 'D')
+            goUp();
+        else if (navigation == 'C' || byte == '\r' || byte == '\n')
             activate();
-            if (!done) {
-                renderOverlay();
-            }
-        } else if (byte == 0x2F) {
-            /* "/" opens the locate prompt, seeded as an absolute path. */
+        else if (byte == '/') {
             jumpMode = true;
             jumpBuf  = QByteArrayLiteral("/");
-            renderOverlay();
-        } else if (byte == 0x03) {
-            done = true;
         }
     }
 

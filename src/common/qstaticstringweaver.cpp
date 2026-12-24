@@ -15,23 +15,20 @@ qsizetype QStaticStringWeaver::levenshteinDistance(const QString &string1, const
     if (string2Length == 0)
         return string1Length;
 
-    QVector<QVector<qsizetype>>
-        distanceMatrix(string1Length + 1, QVector<qsizetype>(string2Length + 1, 0));
-    for (qsizetype i = 0; i <= string1Length; ++i)
-        distanceMatrix[i][0] = i;
+    QVector<qsizetype> row(string2Length + 1);
     for (qsizetype j = 0; j <= string2Length; ++j)
-        distanceMatrix[0][j] = j;
-
+        row[j] = j;
     for (qsizetype i = 1; i <= string1Length; ++i) {
+        qsizetype diagonal = row[0];
+        row[0]             = i;
         for (qsizetype j = 1; j <= string2Length; ++j) {
-            const qsizetype editCost = (string1[i - 1] == string2[j - 1]) ? 0 : 1;
-            distanceMatrix[i][j]     = std::min(
-                {distanceMatrix[i - 1][j] + 1,              /* Delete */
-                 distanceMatrix[i][j - 1] + 1,              /* Insert */
-                 distanceMatrix[i - 1][j - 1] + editCost}); /* Replace */
+            const qsizetype above    = row[j];
+            const qsizetype editCost = string1[i - 1] == string2[j - 1] ? 0 : 1;
+            row[j]                   = std::min({above + 1, row[j - 1] + 1, diagonal + editCost});
+            diagonal                 = above;
         }
     }
-    return distanceMatrix[string1Length][string2Length];
+    return row.last();
 }
 
 double QStaticStringWeaver::similarity(const QString &string1, const QString &string2)

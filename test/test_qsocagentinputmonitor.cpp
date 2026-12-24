@@ -31,6 +31,26 @@ class Test : public QObject
     Q_OBJECT
 
 private slots:
+    void applicationCursorKeysMatchNormalKeys()
+    {
+        QAgentInputMonitor monitor;
+        monitor.setInputBuffer("draft");
+        QSignalSpy arrows(&monitor, &QAgentInputMonitor::arrowKey);
+        monitor.processBytes("\033O", 2);
+        monitor.processBytes("A\033OB", 4);
+        QCOMPARE(arrows.size(), 2);
+        QCOMPARE(arrows[0][0].toInt(), int('A'));
+        QCOMPARE(arrows[1][0].toInt(), int('B'));
+        monitor.processBytes("\033OD", 3);
+        QCOMPARE(monitor.getCursorPos(), 4);
+        monitor.processBytes("\033OH\033OC", 6);
+        QCOMPARE(monitor.getCursorPos(), 1);
+        monitor.processBytes("\033OF", 3);
+        QCOMPARE(monitor.getCursorPos(), 5);
+        monitor.processBytes("\033OP", 3);
+        QCOMPARE(monitor.getInputBuffer(), QString("draft"));
+    }
+
     void modalKeysPreserveDraftAndDoNotEmitShortcuts()
     {
         QAgentInputMonitor monitor;

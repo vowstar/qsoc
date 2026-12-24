@@ -5,6 +5,7 @@
 #include "tui/qtuipathpicker.h"
 
 #include <QMap>
+#include <QProcess>
 #include <QtTest>
 
 class Test : public QObject
@@ -28,6 +29,36 @@ private:
     }
 
 private slots:
+    void cursorKeysInPickerAndLocatePrompt()
+    {
+#ifdef Q_OS_WIN
+        QSKIP("Windows input requires a console handle");
+#else
+        if (qEnvironmentVariableIsSet("QSOC_TEST_PICKER_CHILD")) {
+            QTuiPathPicker picker;
+            picker.setListDirs(fakeTree());
+            picker.setStartPath("/");
+            QCOMPARE(picker.exec(), QString("/tmp"));
+            QCOMPARE(picker.exec(), QString("/home/user/docs"));
+            return;
+        }
+        QProcess            child;
+        QProcessEnvironment env;
+        env.insert("QSOC_TEST_PICKER_CHILD", "1");
+        child.setProcessEnvironment(env);
+        child.start(QCoreApplication::applicationFilePath(), {"cursorKeysInPickerAndLocatePrompt"});
+        QVERIFY(child.waitForStarted(5000));
+        child.write(
+            "\033OB\033OC\033OD\033[B\r"
+            "/home/\033OAuser\r\033OA\r");
+        child.closeWriteChannel();
+        QVERIFY(child.waitForFinished(5000));
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        const auto output = child.readAllStandardOutput();
+        QVERIFY2(child.exitCode() == 0, output.constData());
+#endif
+    }
+
     void fullValidAbsolutePath();
     void typoLastSegmentFallsToParent();
     void typoMidSegmentFallsToDeepestValid();

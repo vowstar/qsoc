@@ -565,6 +565,17 @@ void QAgentInputMonitor::processEscSequence()
         return;
     }
 
+    /* Application cursor keys (SS3) share the CSI navigation actions. */
+    if (escBuffer[1] == 'O') {
+        if (escBuffer.size() < 3)
+            return;
+        if (!QByteArrayLiteral("ABCDHF").contains(escBuffer[2])) {
+            resetEscBuffer();
+            return;
+        }
+        escBuffer[1] = '[';
+    }
+
     const int navigation = escBuffer == "\033[A"                             ? Qt::Key_Up
                            : escBuffer == "\033[B"                           ? Qt::Key_Down
                            : escBuffer == "\033[C"                           ? Qt::Key_Right

@@ -2,7 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "tui/qtuimenu.h"
+#include "common/qsocchoicesearch.h"
 #include "tui/qtuitextlayout.h"
+
+#include <QStringDecoder>
 
 #include <cstdio>
 
@@ -226,26 +229,20 @@ int QTuiMenu::exec()
                    : 0;
     };
 
-    int        scrollOffset = 0;
-    QString    searchQuery;
-    QList<int> filteredIndices;
-
-    auto rebuildFilter = [&]() {
-        filteredIndices.clear();
-        const QString lowerQuery = searchQuery.toLower();
-        for (int idx = 0; idx < itemsTotal; idx++) {
-            if (searchQuery.isEmpty()) {
-                filteredIndices.append(idx);
-                continue;
-            }
-            QString hay = items[idx].label;
-            if (!items[idx].hint.isEmpty()) {
-                hay += QLatin1Char(' ') + items[idx].hint;
-            }
-            if (hay.toLower().contains(lowerQuery)) {
-                filteredIndices.append(idx);
-            }
-        }
+    const int   originalHighlight = highlighted;
+    int         scrollOffset      = 0;
+    QString     searchQuery;
+    QStringList labels, hints;
+    for (const auto &item : std::as_const(items)) {
+        labels.append(item.label);
+        hints.append(item.hint);
+    }
+    QSocChoiceSearch::Matches matches;
+    const auto               &filteredIndices = matches.indices;
+    auto                      rebuildFilter   = [&]() {
+        matches      = QSocChoiceSearch::match(searchQuery, labels, hints);
+        highlighted  = searchQuery.isEmpty() ? originalHighlight : 0;
+        scrollOffset = 0;
     };
     rebuildFilter();
 
@@ -332,7 +329,9 @@ int QTuiMenu::exec()
                                 .arg(highlighted + 1)
                                 .arg(itemsTotal);
                 } else if (searchable) {
-                    line = QStringLiteral("  Search: ") + searchQuery + QStringLiteral("_");
+                    line            = (matches.suggested ? QStringLiteral("  Tab: ")
+                                                         : QStringLiteral("  Search: "))
+                                      + searchQuery + QStringLiteral("_");
                     const auto keys = QStringLiteral("  Up/Down  Enter  Esc");
                     if (searchQuery.isEmpty() && line.size() + keys.size() <= menuW) {
                         line += keys;
@@ -483,6 +482,7 @@ int QTuiMenu::exec()
         done        = true;
     };
 
+    QStringDecoder utf8(QStringDecoder::Utf8);
     while (!done) {
         char byte = 0;
         if (!readByte(&byte, -1)) {
@@ -576,36 +576,37 @@ int QTuiMenu::exec()
                 if (searchable && !searchQuery.isEmpty()) {
                     searchQuery.clear();
                     rebuildFilter();
-                    highlighted  = 0;
-                    scrollOffset = 0;
                     renderOverlay();
                 } else {
                     done = true;
                 }
             }
-        } else if (byte == 0x0D || byte == 0x0A) {
+        } else if (
+            searchable && (byte == '\t' || (matches.suggested && (byte == '\r' || byte == '\n')))) {
+            if (!filteredIndices.isEmpty()) {
+                const int selected = filteredIndices[highlighted];
+                searchQuery        = labels[selected];
+                rebuildFilter();
+                highlighted = filteredIndices.indexOf(selected);
+                renderOverlay();
+            }
+        } else if (byte == '\r' || byte == '\n') {
             choose(highlighted);
-        } else if (searchable && (byte == 0x7F || byte == 0x08)) {
+        } else if (searchable && (byte == 0x7F || byte == 0x08 || byte == 0x15)) {
             if (!searchQuery.isEmpty()) {
-                searchQuery.chop(1);
+                if (byte == 0x15)
+                    searchQuery.clear();
+                else
+                    searchQuery.chop(searchQuery.back().isLowSurrogate() ? 2 : 1);
                 rebuildFilter();
-                highlighted  = 0;
-                scrollOffset = 0;
                 renderOverlay();
             }
-        } else if (searchable && byte == 0x15) {
-            if (!searchQuery.isEmpty()) {
-                searchQuery.clear();
-                rebuildFilter();
-                highlighted  = 0;
-                scrollOffset = 0;
-                renderOverlay();
-            }
-        } else if (searchable && byte >= 0x20 && byte < 0x7F) {
-            searchQuery.append(QLatin1Char(byte));
+        } else if (searchable && static_cast<unsigned char>(byte) >= 0x20) {
+            const QString text = utf8(QByteArrayView(&byte, 1));
+            if (text.isEmpty())
+                continue;
+            searchQuery += text;
             rebuildFilter();
-            highlighted  = 0;
-            scrollOffset = 0;
             renderOverlay();
         } else if (!searchable && byte >= '1' && byte <= '9') {
             choose(byte - '1');
@@ -624,5 +625,6 @@ int QTuiMenu::exec()
     fputs("\033[?25h", stdout);
     fflush(stdout);
 
+    highlighted = result >= 0 ? result : originalHighlight;
     return result;
 }
