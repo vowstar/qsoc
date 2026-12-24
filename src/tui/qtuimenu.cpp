@@ -3,6 +3,7 @@
 
 #include "tui/qtuimenu.h"
 #include "common/qsocchoicesearch.h"
+#include "tui/qtuimenuinput_p.h"
 #include "tui/qtuitextlayout.h"
 
 #include <QStringDecoder>
@@ -13,8 +14,6 @@
 #include <windows.h>
 #else
 #include <sys/ioctl.h>
-#include <sys/select.h>
-#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -372,79 +371,9 @@ int QTuiMenu::exec()
 
     renderOverlay();
 
-#ifdef Q_OS_WIN
-    HANDLE hStdin    = GetStdHandle(STD_INPUT_HANDLE);
-    DWORD  savedMode = 0;
-    GetConsoleMode(hStdin, &savedMode);
-    SetConsoleMode(hStdin, ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT);
-#else
-    struct termios savedTerm = {};
-    tcgetattr(STDIN_FILENO, &savedTerm);
-    {
-        struct termios menuTerm = savedTerm;
-        menuTerm.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO);
-        menuTerm.c_cc[VMIN]  = 1;
-        menuTerm.c_cc[VTIME] = 0;
-        tcsetattr(STDIN_FILENO, TCSANOW, &menuTerm);
-    }
-#endif
-
-    int  result = -1;
-    bool done   = false;
-
-    /* Platform-agnostic helper: read one byte with timeout */
-    auto readByte = [&](char *out, int timeoutMs) -> bool {
-#ifdef Q_OS_WIN
-        if (WaitForSingleObject(hStdin, timeoutMs) != WAIT_OBJECT_0) {
-            return false;
-        }
-        DWORD numEvents = 0;
-        if (!GetNumberOfConsoleInputEvents(hStdin, &numEvents) || numEvents == 0) {
-            return false;
-        }
-        INPUT_RECORD rec;
-        DWORD        numRead = 0;
-        while (ReadConsoleInput(hStdin, &rec, 1, &numRead) && numRead > 0) {
-            if (rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown) {
-                char ch = rec.Event.KeyEvent.uChar.AsciiChar;
-                if (ch != 0) {
-                    *out = ch;
-                    return true;
-                }
-                /* Map virtual keys for arrow keys */
-                switch (rec.Event.KeyEvent.wVirtualKeyCode) {
-                case VK_UP:
-                    *out = 0;
-                    return true;
-                case VK_DOWN:
-                    *out = 1;
-                    return true;
-                case VK_PRIOR:
-                    *out = 2;
-                    return true;
-                case VK_NEXT:
-                    *out = 4;
-                    return true;
-                }
-            }
-            if (!GetNumberOfConsoleInputEvents(hStdin, &numEvents) || numEvents == 0) {
-                break;
-            }
-        }
-        return false;
-#else
-        if (timeoutMs >= 0) {
-            fd_set         fds;
-            struct timeval tv = {.tv_sec = timeoutMs / 1000, .tv_usec = (timeoutMs % 1000) * 1000};
-            FD_ZERO(&fds);
-            FD_SET(STDIN_FILENO, &fds);
-            if (select(STDIN_FILENO + 1, &fds, nullptr, nullptr, &tv) <= 0) {
-                return false;
-            }
-        }
-        return read(STDIN_FILENO, out, 1) == 1;
-#endif
-    };
+    QTuiMenuInput input;
+    int           result = -1;
+    bool          done   = false;
 
     auto moveUp = [&]() {
         const int count = static_cast<int>(filteredIndices.size());
@@ -482,104 +411,57 @@ int QTuiMenu::exec()
         done        = true;
     };
 
-    QStringDecoder utf8(QStringDecoder::Utf8);
-    while (!done) {
-        char byte = 0;
-        if (!readByte(&byte, -1)) {
-            break;
+    auto handleMouse = [&](const std::string &sequence) {
+        const auto params = QByteArray::fromStdString(sequence).sliced(1, sequence.size() - 2);
+        const auto parts  = params.split(';');
+        if (parts.size() != 3)
+            return;
+        bool      valid = false;
+        const int flags = parts[0].toInt(&valid);
+        if (!valid || flags < 0)
+            return;
+        /* Ignore modifiers, but keep motion and button bits. */
+        const int  button   = flags & ~(4 | 8 | 16);
+        const int  col      = parts[1].toInt();
+        const int  row      = parts[2].toInt();
+        const int  firstRow = startY + headerRows + 1;
+        const bool inside   = col >= 1 && col <= menuW;
+        if (button == 0 && inside && row >= firstRow && row < firstRow + visibleCount)
+            choose(scrollOffset + (row - firstRow));
+        if (button != 64 && button != 65)
+            return;
+        if (review && inside && row > startY && row < firstRow) {
+            scrollDetails(button == 64 ? -1 : 1);
+            return;
         }
-
-#ifdef Q_OS_WIN
-        /* Handle virtual key codes for arrow keys */
-        if (byte == 0) {
+        if (button == 64)
             moveUp();
-            renderOverlay();
-            continue;
-        }
-        if (byte == 1) {
+        else
             moveDown();
-            renderOverlay();
-            continue;
-        }
-        if (review && (byte == 2 || byte == 4)) {
-            scrollDetails(byte == 2 ? -headerRows : headerRows);
-            continue;
-        }
-#endif
+        renderOverlay();
+    };
 
+    QStringDecoder utf8(QStringDecoder::Utf8);
+    char           byte = 0;
+    while (!done && input.readByte(&byte, -1)) {
         if (byte == 0x1B) {
-            char seq[2] = {};
-            if (readByte(&seq[0], 50) && (seq[0] == '[' || seq[0] == 'O')) {
-                if (readByte(&seq[1], 50)) {
-                    if (seq[1] == 'A') {
-                        moveUp();
-                        renderOverlay();
-                    } else if (seq[1] == 'B') {
-                        moveDown();
-                        renderOverlay();
-                    } else if (seq[0] == 'O') {
-                        continue;
-                    } else if (seq[1] == '5' || seq[1] == '6') {
-                        char end = 0;
-                        if (readByte(&end, 50) && end == '~' && review) {
-                            scrollDetails(seq[1] == '5' ? -headerRows : headerRows);
-                        }
-                    }
-                    /* SGR mouse: ESC [ < params M/m */
-                    if (seq[1] == '<') {
-                        QByteArray params;
-                        char       mch = 0;
-                        while (readByte(&mch, 50)) {
-                            if (mch == 'M' || mch == 'm') {
-                                break;
-                            }
-                            params.append(mch);
-                        }
-                        /* Parse btn;col;row */
-                        QList<QByteArray> parts = params.split(';');
-                        if (parts.size() == 3 && mch == 'M') {
-                            bool      valid    = false;
-                            const int btnFlags = parts[0].toInt(&valid);
-                            if (!valid || btnFlags < 0) {
-                                continue;
-                            }
-                            /* Ignore modifier bits, but keep motion and button bits. */
-                            const int button   = btnFlags & ~(4 | 8 | 16);
-                            const int col      = parts[1].toInt();
-                            const int row      = parts[2].toInt();
-                            const int firstRow = startY + headerRows + 1;
-                            if (button == 0) {
-                                if (col < 1 || col > menuW || row < firstRow
-                                    || row >= firstRow + visibleCount) {
-                                    continue;
-                                }
-                                choose(scrollOffset + (row - firstRow));
-                            }
-                            if (button == 64 || button == 65) {
-                                if (review && row > startY && row < firstRow && col >= 1
-                                    && col <= menuW) {
-                                    scrollDetails(button == 64 ? -1 : 1);
-                                    continue;
-                                }
-                                if (button == 64) {
-                                    moveUp();
-                                } else {
-                                    moveDown();
-                                }
-                                renderOverlay();
-                            }
-                        }
-                    }
-                }
-            } else {
-                /* Bare ESC: clear query first when searching, else cancel. */
-                if (searchable && !searchQuery.isEmpty()) {
-                    searchQuery.clear();
-                    rebuildFilter();
-                    renderOverlay();
-                } else {
-                    done = true;
-                }
+            const auto key = input.readEscape();
+            if (key.empty()) {
+                if (searchQuery.isEmpty())
+                    break;
+                searchQuery.clear();
+                rebuildFilter();
+                renderOverlay();
+            } else if (key == "A" || key == "B") {
+                if (key == "A")
+                    moveUp();
+                else
+                    moveDown();
+                renderOverlay();
+            } else if (review && (key == "5~" || key == "6~")) {
+                scrollDetails(key == "5~" ? -headerRows : headerRows);
+            } else if (key.front() == '<' && key.back() == 'M') {
+                handleMouse(key);
             }
         } else if (
             searchable && (byte == '\t' || (matches.suggested && (byte == '\r' || byte == '\n')))) {
@@ -617,11 +499,6 @@ int QTuiMenu::exec()
         }
     }
 
-#ifdef Q_OS_WIN
-    SetConsoleMode(hStdin, savedMode);
-#else
-    tcsetattr(STDIN_FILENO, TCSANOW, &savedTerm);
-#endif
     fputs("\033[?25h", stdout);
     fflush(stdout);
 

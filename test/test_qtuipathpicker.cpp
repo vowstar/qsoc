@@ -50,7 +50,7 @@ private slots:
         QVERIFY(child.waitForStarted(5000));
         child.write(
             "\033OB\033OC\033OD\033[B\r"
-            "/home/\033OAuser\r\033OA\r");
+            "/home/\033OA\033[6~\033[3~user\r\033OA\r");
         child.closeWriteChannel();
         QVERIFY(child.waitForFinished(5000));
         QCOMPARE(child.exitStatus(), QProcess::NormalExit);

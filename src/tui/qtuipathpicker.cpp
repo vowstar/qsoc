@@ -3,6 +3,7 @@
 
 #include "tui/qtuipathpicker.h"
 
+#include "tui/qtuimenuinput_p.h"
 #include "tui/qtuiwidget.h"
 
 #include <cstdio>
@@ -11,8 +12,6 @@
 #include <windows.h>
 #else
 #include <sys/ioctl.h>
-#include <sys/select.h>
-#include <termios.h>
 #include <unistd.h>
 #endif
 
@@ -391,78 +390,8 @@ QString QTuiPathPicker::exec()
         fflush(stdout);
     };
 
-#ifdef Q_OS_WIN
-    HANDLE hStdin    = GetStdHandle(STD_INPUT_HANDLE);
-    DWORD  savedMode = 0;
-    GetConsoleMode(hStdin, &savedMode);
-    SetConsoleMode(hStdin, ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT);
-#else
-    struct termios savedTerm = {};
-    tcgetattr(STDIN_FILENO, &savedTerm);
-    {
-        struct termios pickerTerm = savedTerm;
-        pickerTerm.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO);
-        pickerTerm.c_cc[VMIN]  = 1;
-        pickerTerm.c_cc[VTIME] = 0;
-        tcsetattr(STDIN_FILENO, TCSANOW, &pickerTerm);
-    }
-#endif
-
-    QString result;
-
-    auto readByte = [&](char *out, int timeoutMs) -> bool {
-#ifdef Q_OS_WIN
-        if (WaitForSingleObject(hStdin, timeoutMs) != WAIT_OBJECT_0) {
-            return false;
-        }
-        DWORD numEvents = 0;
-        if (!GetNumberOfConsoleInputEvents(hStdin, &numEvents) || numEvents == 0) {
-            return false;
-        }
-        INPUT_RECORD rec;
-        DWORD        numRead = 0;
-        while (ReadConsoleInput(hStdin, &rec, 1, &numRead) && numRead > 0) {
-            if (rec.EventType == KEY_EVENT && rec.Event.KeyEvent.bKeyDown) {
-                char ch = rec.Event.KeyEvent.uChar.AsciiChar;
-                if (ch != 0) {
-                    *out = ch;
-                    return true;
-                }
-                switch (rec.Event.KeyEvent.wVirtualKeyCode) {
-                case VK_UP:
-                    *out = 0;
-                    return true;
-                case VK_DOWN:
-                    *out = 1;
-                    return true;
-                case VK_LEFT:
-                    *out = 2;
-                    return true;
-                case VK_RIGHT:
-                    *out = 4;
-                    return true;
-                }
-            }
-            if (!GetNumberOfConsoleInputEvents(hStdin, &numEvents) || numEvents == 0) {
-                break;
-            }
-        }
-        return false;
-#else
-        if (timeoutMs >= 0) {
-            fd_set         fds;
-            struct timeval waitTime;
-            waitTime.tv_sec  = timeoutMs / 1000;
-            waitTime.tv_usec = (timeoutMs % 1000) * 1000;
-            FD_ZERO(&fds);
-            FD_SET(STDIN_FILENO, &fds);
-            if (select(STDIN_FILENO + 1, &fds, nullptr, nullptr, &waitTime) <= 0) {
-                return false;
-            }
-        }
-        return read(STDIN_FILENO, out, 1) == 1;
-#endif
-    };
+    QTuiMenuInput input;
+    QString       result;
 
     auto moveUp = [&]() {
         if (leftEntries.isEmpty()) {
@@ -551,32 +480,23 @@ QString QTuiPathPicker::exec()
     while (result.isEmpty()) {
         renderOverlay();
         char byte = 0;
-        if (!readByte(&byte, -1) || byte == 0x03)
+        if (!input.readByte(&byte, -1) || byte == 0x03)
             break;
 
         char navigation = 0;
         if (byte == 0x1B) {
-            char prefix = 0;
-            if (!readByte(&prefix, 50) || (prefix != '[' && prefix != 'O')) {
+            const auto key = input.readEscape();
+            if (key.empty()) {
                 if (!jumpMode)
                     break;
                 jumpMode = false;
                 jumpBuf.clear();
                 continue;
             }
-            if (!readByte(&navigation, 50))
+            if (key.size() != 1)
                 continue;
+            navigation = key.front();
         }
-#ifdef Q_OS_WIN
-        else if (byte == 0)
-            navigation = 'A';
-        else if (byte == 1)
-            navigation = 'B';
-        else if (byte == 2)
-            navigation = 'D';
-        else if (byte == 4)
-            navigation = 'C';
-#endif
 
         if (jumpMode) {
             if (navigation)
@@ -604,11 +524,6 @@ QString QTuiPathPicker::exec()
         }
     }
 
-#ifdef Q_OS_WIN
-    SetConsoleMode(hStdin, savedMode);
-#else
-    tcsetattr(STDIN_FILENO, TCSANOW, &savedTerm);
-#endif
     fputs("\033[?25h", stdout);
     fflush(stdout);
 

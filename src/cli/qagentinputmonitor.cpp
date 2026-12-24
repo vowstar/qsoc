@@ -7,6 +7,7 @@
 #include "tui/qtuigraphics.h"
 
 #ifdef Q_OS_WIN
+#include "tui/qtuimenuinput_p.h"
 #include <io.h>
 #else
 #include <sys/ioctl.h>
@@ -128,39 +129,7 @@ void QAgentInputMonitor::processConsoleKey(const KEY_EVENT_RECORD &key)
     }
     if (shift || alt || control)
         return;
-    const char *sequence = nullptr;
-    switch (key.wVirtualKeyCode) {
-    case VK_UP:
-        sequence = "\033[A";
-        break;
-    case VK_DOWN:
-        sequence = "\033[B";
-        break;
-    case VK_RIGHT:
-        sequence = "\033[C";
-        break;
-    case VK_LEFT:
-        sequence = "\033[D";
-        break;
-    case VK_HOME:
-        sequence = "\033[H";
-        break;
-    case VK_END:
-        sequence = "\033[F";
-        break;
-    case VK_DELETE:
-        sequence = "\033[3~";
-        break;
-    case VK_PRIOR:
-        sequence = "\033[5~";
-        break;
-    case VK_NEXT:
-        sequence = "\033[6~";
-        break;
-    default:
-        break;
-    }
-    if (sequence)
+    if (const char *sequence = qtuiConsoleSequence(key.wVirtualKeyCode))
         processConsoleSequence(sequence, key.wRepeatCount);
 }
 

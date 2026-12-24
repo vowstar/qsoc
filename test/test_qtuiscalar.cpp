@@ -5,6 +5,7 @@
 #include "tui/qtuiassistanttextblock.h"
 #include "tui/qtuicodeblock.h"
 #include "tui/qtuimenu.h"
+#include "tui/qtuimenuinput_p.h"
 #include "tui/qtuiscreen.h"
 #include "tui/qtuitextlayout.h"
 #include "tui/qtuiwidget.h"
@@ -26,6 +27,25 @@ private slots:
         QVERIFY(screen.toAnsi().contains(QString::fromUcs4(U"中🚀...")));
         QCOMPARE(screen.at(12, 1).text(), QString(" "));
     }
+
+#ifdef Q_OS_WIN
+    void menuConsoleKeys()
+    {
+        WCHAR            high = 0;
+        KEY_EVENT_RECORD key{};
+        key.uChar.UnicodeChar = u'中';
+        QVERIFY(qtuiMenuKey(key, high).empty());
+        key.bKeyDown = true;
+        QCOMPARE(QString::fromStdString(qtuiMenuKey(key, high)), QStringLiteral("中"));
+        key.uChar.UnicodeChar = 0xd83d;
+        QVERIFY(qtuiMenuKey(key, high).empty());
+        key.uChar.UnicodeChar = 0xde80;
+        QCOMPARE(QString::fromStdString(qtuiMenuKey(key, high)), QString::fromUcs4(U"🚀"));
+        key.uChar.UnicodeChar = 0;
+        key.wVirtualKeyCode   = VK_DOWN;
+        QCOMPARE(QString::fromStdString(qtuiMenuKey(key, high)), QStringLiteral("\033[B"));
+    }
+#endif
 
     void menuMouseSelection()
     {
@@ -83,17 +103,17 @@ private slots:
         child.start(QCoreApplication::applicationFilePath(), {"menuMouseSelection"});
         QVERIFY(child.waitForStarted(5000));
         child.write(
-            "\033[<0;1;17M\033[<0;1;21M\033[<0;15;18M" /* title, footer, outside */
-            "\033[<32;1;18M\033[<2;1;18M\033[<0;1;18m" /* drag, right, release */
-            "\033[<0;14;20M\033[<0;1;18M"              /* last, first */
-            "sec\033[<0;1;19M\033[<0;1;18M"            /* filtered blank, match */
-            "第一🚀\177\r"                             /* delete one Unicode character */
-            "secod\r\r"                                /* first Enter fills the suggestion */
-            "zzz\r\025\r"                              /* no match, clear, restore cursor */
-            "\033OB\r\033OA\r"                         /* application cursor keys */
-            "th\033[B\r"                               /* filtered index */
-            "\033[B\r"                                 /* keyboard */
-            "\033[<64;1;3M\033[<0;1;3M"                /* wheel up wraps, first after scroll */
+            "\033[<0;1;17M\033[<0;1;21M\033[<0;15;18M"      /* title, footer, outside */
+            "\033[<32;1;18M\033[<2;1;18M\033[<0;1;18m"      /* drag, right, release */
+            "\033[<0;14;20M\033[<0;1;18M"                   /* last, first */
+            "s\033[3~e\033[1;5Dc\033[<0;1;19M\033[<0;1;18M" /* filtered blank, match */
+            "第一🚀\177\r"                                  /* delete one Unicode character */
+            "secod\r\r"                                     /* first Enter fills the suggestion */
+            "zzz\r\025\r"                                   /* no match, clear, restore cursor */
+            "\033OB\r\033OA\r"                              /* application cursor keys */
+            "th\033[B\r"                                    /* filtered index */
+            "\033[B\r"                                      /* keyboard */
+            "\033[<64;1;3M\033[<0;1;3M"                     /* wheel up wraps, first after scroll */
             "\rq"
             "\033[<0;1;21Mq" /* second option below 18 detail rows */
             "1\033[6~\r"
