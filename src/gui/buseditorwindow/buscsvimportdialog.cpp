@@ -4,6 +4,7 @@
 #include "buscsvimportdialog.h"
 
 #include "bussignalmodemodel.h"
+#include "gui/qsoccombobox.h"
 
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -45,10 +46,10 @@ BusCsvMergeMode BusCsvImportDialog::mergeMode() const
 void BusCsvImportDialog::setTarget(const QString &libraryName, const QString &busName)
 {
     if (!libraryName.isEmpty())
-        libraryCombo->setCurrentText(libraryName);
+        qsocSetComboValue(libraryCombo, libraryName);
     updateBusNames();
     if (!busName.isEmpty())
-        busCombo->setCurrentText(busName);
+        qsocSetComboValue(busCombo, busName);
 }
 
 void BusCsvImportDialog::accept()
@@ -148,7 +149,7 @@ void BusCsvImportDialog::updateBusNames()
         busCombo->addItems(manager->listBusesInLibrary(libraryName()));
 
     if (!currentBus.isEmpty())
-        busCombo->setCurrentText(currentBus);
+        qsocSetComboValue(busCombo, currentBus);
 }
 
 #include "moc_buscsvimportdialog.cpp"

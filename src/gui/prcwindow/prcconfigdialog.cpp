@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2023-2025 Huang Rui <vowstar@gmail.com>
 
 #include "prcconfigdialog.h"
+#include "gui/qsoccombobox.h"
 
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
@@ -10,6 +11,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 using namespace PrcLibrary;
@@ -325,8 +327,8 @@ void PrcConfigDialog::createClockTargetForm()
 
     targetIcgPolarityCombo = new QComboBox(icgGroup);
     targetIcgPolarityCombo->addItems({"high", "low"});
-    targetIcgPolarityCombo->setCurrentText(
-        params.icg.polarity.isEmpty() ? "high" : params.icg.polarity);
+    qsocSetComboValue(
+        targetIcgPolarityCombo, params.icg.polarity.isEmpty() ? "high" : params.icg.polarity);
     icgLayout->addRow(tr("Polarity:"), targetIcgPolarityCombo);
 
     targetIcgClockOnResetCheck = new QCheckBox(tr("Clock on reset"), icgGroup);
@@ -533,7 +535,7 @@ void PrcConfigDialog::createResetSourceForm()
 
     rstSrcActiveCombo = new QComboBox(this);
     rstSrcActiveCombo->addItems({"low", "high"});
-    rstSrcActiveCombo->setCurrentText(params.active.isEmpty() ? "low" : params.active);
+    qsocSetComboValue(rstSrcActiveCombo, params.active.isEmpty() ? "low" : params.active);
     layout->addRow(tr("Active Level:"), rstSrcActiveCombo);
 
     mainLayout->addWidget(group);
@@ -549,7 +551,7 @@ void PrcConfigDialog::createResetTargetForm()
 
     rstTgtActiveCombo = new QComboBox(this);
     rstTgtActiveCombo->addItems({"low", "high"});
-    rstTgtActiveCombo->setCurrentText(params.active.isEmpty() ? "low" : params.active);
+    qsocSetComboValue(rstTgtActiveCombo, params.active.isEmpty() ? "low" : params.active);
     basicLayout->addRow(tr("Active Level:"), rstTgtActiveCombo);
 
     mainLayout->addWidget(basicGroup);
@@ -702,23 +704,11 @@ void PrcConfigDialog::populateControllerCombo()
         return;
     }
 
+    const QSignalBlocker blocker(controllerCombo);
     controllerCombo->clear();
 
-    /* Get current controller name from params */
-    QString     currentController;
-    const auto &params = item->params();
-
-    if (std::holds_alternative<ClockInputParams>(params)) {
-        currentController = std::get<ClockInputParams>(params).controller;
-    } else if (std::holds_alternative<ClockTargetParams>(params)) {
-        currentController = std::get<ClockTargetParams>(params).controller;
-    } else if (std::holds_alternative<ResetSourceParams>(params)) {
-        currentController = std::get<ResetSourceParams>(params).controller;
-    } else if (std::holds_alternative<ResetTargetParams>(params)) {
-        currentController = std::get<ResetTargetParams>(params).controller;
-    } else if (std::holds_alternative<PowerDomainParams>(params)) {
-        currentController = std::get<PowerDomainParams>(params).controller;
-    }
+    const QString currentController
+        = std::visit([](const auto &params) { return params.controller; }, item->params());
 
     /* Add existing controllers based on primitive type */
     QStringList controllerNames;
@@ -747,105 +737,76 @@ void PrcConfigDialog::populateControllerCombo()
         break;
     }
 
-    /* Add controllers to combo */
-    for (const QString &name : controllerNames) {
+    if (!currentController.isEmpty() && !controllerNames.contains(currentController))
+        controllerNames.prepend(currentController);
+    if (controllerNames.isEmpty())
+        controllerNames.append(defaultName);
+    for (const auto &name : std::as_const(controllerNames))
         controllerCombo->addItem(name, name);
-    }
 
-    /* Add separator and "New Controller..." option */
-    if (!controllerNames.isEmpty()) {
+    controllerIndex = qMax(0, controllerCombo->findData(currentController));
+    controllerCombo->setCurrentIndex(controllerIndex);
+    if (scene) {
         controllerCombo->insertSeparator(controllerCombo->count());
-    }
-    controllerCombo->addItem(tr("New Controller..."), QVariant("__new__"));
-
-    /* Select current controller or add if not in list */
-    if (!currentController.isEmpty()) {
-        int idx = controllerCombo->findData(currentController);
-        if (idx >= 0) {
-            controllerCombo->setCurrentIndex(idx);
-        } else {
-            /* Add current controller to list if not found */
-            controllerCombo->insertItem(0, currentController, currentController);
-            controllerCombo->setCurrentIndex(0);
-        }
-    } else if (!controllerNames.isEmpty()) {
-        controllerCombo->setCurrentIndex(0);
-    } else {
-        /* No controllers exist - add default */
-        controllerCombo->insertItem(0, defaultName, defaultName);
-        controllerCombo->setCurrentIndex(0);
+        controllerCombo->addItem(tr("New Controller..."));
     }
 }
 
 void PrcConfigDialog::onControllerChanged(int index)
 {
-    if (!controllerCombo || index < 0) {
+    if (index < 0)
+        return;
+    if (controllerCombo->itemData(index).isValid()) {
+        controllerIndex = index;
         return;
     }
 
-    QString value = controllerCombo->currentData().toString();
-
-    if (value == "__new__") {
-        /* Create new controller - show input dialog */
-        QString defaultName;
-        switch (item->primitiveType()) {
-        case ClockInput:
-        case ClockTarget:
-            defaultName = "clock_ctrl_new";
-            break;
-        case ResetSource:
-        case ResetTarget:
-            defaultName = "reset_ctrl_new";
-            break;
-        case PowerDomain:
-            defaultName = "power_ctrl_new";
-            break;
-        }
-
-        bool    ok;
-        QString name = QInputDialog::getText(
-            this, tr("New Controller"), tr("Controller name:"), QLineEdit::Normal, defaultName, &ok);
-
-        if (ok && !name.isEmpty()) {
-            /* Create controller in scene */
-            if (scene) {
-                switch (item->primitiveType()) {
-                case ClockInput:
-                case ClockTarget: {
-                    ClockControllerDef def;
-                    def.name = name;
-                    scene->setClockController(name, def);
-                    break;
-                }
-                case ResetSource:
-                case ResetTarget: {
-                    ResetControllerDef def;
-                    def.name = name;
-                    scene->setResetController(name, def);
-                    break;
-                }
-                case PowerDomain: {
-                    PowerControllerDef def;
-                    def.name = name;
-                    scene->setPowerController(name, def);
-                    break;
-                }
-                }
-            }
-
-            /* Repopulate and select new controller */
-            populateControllerCombo();
-            int idx = controllerCombo->findData(name);
-            if (idx >= 0) {
-                controllerCombo->setCurrentIndex(idx);
-            }
-        } else {
-            /* User cancelled - reset to first item */
-            if (controllerCombo->count() > 1) {
-                controllerCombo->setCurrentIndex(0);
-            }
-        }
+    controllerCombo->setCurrentIndex(controllerIndex);
+    QString defaultName;
+    switch (item->primitiveType()) {
+    case ClockInput:
+    case ClockTarget:
+        defaultName = "clock_ctrl_new";
+        break;
+    case ResetSource:
+    case ResetTarget:
+        defaultName = "reset_ctrl_new";
+        break;
+    case PowerDomain:
+        defaultName = "power_ctrl_new";
+        break;
     }
+
+    bool          ok   = false;
+    const QString name = QInputDialog::getText(
+                             this,
+                             tr("New Controller"),
+                             tr("Controller name:"),
+                             QLineEdit::Normal,
+                             defaultName,
+                             &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty())
+        return;
+
+    switch (item->primitiveType()) {
+    case ClockInput:
+    case ClockTarget:
+        if (!scene->hasClockController(name))
+            scene->setClockController(name, ClockControllerDef{name});
+        break;
+    case ResetSource:
+    case ResetTarget:
+        if (!scene->hasResetController(name))
+            scene->setResetController(name, ResetControllerDef{name});
+        break;
+    case PowerDomain:
+        if (!scene->hasPowerController(name))
+            scene->setPowerController(name, PowerControllerDef{name});
+        break;
+    }
+    populateControllerCombo();
+    controllerCombo->setCurrentIndex(controllerCombo->findData(name));
 }
 
 void PrcConfigDialog::onEditControllerClicked()
@@ -855,7 +816,7 @@ void PrcConfigDialog::onEditControllerClicked()
     }
 
     QString controllerName = controllerCombo->currentData().toString();
-    if (controllerName.isEmpty() || controllerName == "__new__") {
+    if (controllerName.isEmpty()) {
         return;
     }
 
@@ -937,13 +898,7 @@ void PrcConfigDialog::applyConfiguration()
     item->setPrimitiveName(nameEdit->text());
 
     /* Get selected controller name */
-    QString selectedController;
-    if (controllerCombo) {
-        QString data = controllerCombo->currentData().toString();
-        if (data != "__new__") {
-            selectedController = data;
-        }
-    }
+    const QString selectedController = controllerCombo->currentData().toString();
 
     /* Update type-specific parameters */
     switch (item->primitiveType()) {
@@ -1272,8 +1227,8 @@ void PrcLinkConfigDialog::createForm()
 
     icgPolarityCombo = new QComboBox(icgGroup);
     icgPolarityCombo->addItems({"high", "low"});
-    icgPolarityCombo->setCurrentText(
-        linkParams.icg.polarity.isEmpty() ? "high" : linkParams.icg.polarity);
+    qsocSetComboValue(
+        icgPolarityCombo, linkParams.icg.polarity.isEmpty() ? "high" : linkParams.icg.polarity);
     icgLayout->addRow(tr("Polarity:"), icgPolarityCombo);
 
     icgTestEnableEdit = new QLineEdit(linkParams.icg.test_enable, icgGroup);

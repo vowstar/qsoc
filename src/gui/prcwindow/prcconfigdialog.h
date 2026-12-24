@@ -107,7 +107,8 @@ private:
     QLineEdit        *nameEdit;         /**< Primitive name editor */
 
     /* Controller selection widgets */
-    QComboBox   *controllerCombo;   /**< Controller selection combo */
+    QComboBox   *controllerCombo; /**< Controller selection combo */
+    int          controllerIndex = 0;
     QPushButton *editControllerBtn; /**< Edit controller button */
 
     /* Clock Input widgets */

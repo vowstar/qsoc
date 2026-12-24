@@ -3,6 +3,7 @@
 
 #include "moduleeditorwindow.h"
 
+#include "gui/qsoccombobox.h"
 #include "gui/schematicwindow/schematicmodule.h"
 
 #include <qschematic/scene.hpp>
@@ -11,7 +12,6 @@
 #include <QAction>
 #include <QCloseEvent>
 #include <QColor>
-#include <QComboBox>
 #include <QGraphicsView>
 #include <QHeaderView>
 #include <QIcon>
@@ -22,55 +22,10 @@
 #include <QPainter>
 #include <QSplitter>
 #include <QStatusBar>
-#include <QStyledItemDelegate>
 #include <QTableView>
 #include <QTableWidget>
 #include <QToolBar>
 #include <QVBoxLayout>
-
-namespace {
-
-class ModuleComboDelegate : public QStyledItemDelegate
-{
-public:
-    using OptionProvider = std::function<QStringList(const QModelIndex &)>;
-
-    ModuleComboDelegate(OptionProvider optionProvider, QObject *parent = nullptr)
-        : QStyledItemDelegate(parent)
-        , optionProvider(std::move(optionProvider))
-    {}
-
-    QWidget *createEditor(
-        QWidget *parent, const QStyleOptionViewItem &, const QModelIndex &index) const override
-    {
-        auto *combo = new QComboBox(parent);
-        combo->setEditable(true);
-        combo->addItems(optionProvider ? optionProvider(index) : QStringList());
-        return combo;
-    }
-
-    void setEditorData(QWidget *editor, const QModelIndex &index) const override
-    {
-        auto *combo = qobject_cast<QComboBox *>(editor);
-        if (!combo)
-            return;
-        combo->setCurrentText(index.data(Qt::EditRole).toString());
-    }
-
-    void setModelData(
-        QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const override
-    {
-        auto *combo = qobject_cast<QComboBox *>(editor);
-        if (!combo)
-            return;
-        model->setData(index, combo->currentText().trimmed(), Qt::EditRole);
-    }
-
-private:
-    OptionProvider optionProvider;
-};
-
-} // namespace
 
 ModuleEditorWindow::ModuleEditorWindow(QWidget *parent, QSocProjectManager *projectManager)
     : QMainWindow(parent)
@@ -183,11 +138,11 @@ void ModuleEditorWindow::setupUi()
     busInterfaceView->verticalHeader()->setVisible(false);
     busInterfaceView->setItemDelegateForColumn(
         ModuleBusInterfaceModel::BusColumn,
-        new ModuleComboDelegate(
+        new QSocComboDelegate(
             [this](const QModelIndex &) { return loadedBusNames(); }, busInterfaceView));
     busInterfaceView->setItemDelegateForColumn(
         ModuleBusInterfaceModel::ModeColumn,
-        new ModuleComboDelegate(
+        new QSocComboDelegate(
             [this](const QModelIndex &index) {
                 const QModelIndex source = interfaceProxyModel->mapToSource(index);
                 if (!source.isValid())

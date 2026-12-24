@@ -24,7 +24,10 @@ mappings still reference it.
 
 The Bus Interfaces table owns `module.bus.<interface>` entries. It edits the
 interface name, selected bus, mode, mapping count, empty mapping count, and row
-status. Rename and delete actions show affected netlist and schematic usages
+status. The bus and mode menus open on the saved value. A custom value stays
+editable with no list entry selected.
+
+Rename and delete actions show affected netlist and schematic usages
 before changing the library definition. Bus protocol definitions remain owned by
 the Bus Editor.
 

@@ -16,7 +16,9 @@ libraries are rejected.
 The center table stores one `(signal, mode)` row per bus signal mode. Columns map
 to `Signal`, `Mode`, `Direction`, `Width`, `Qualifier`, and `Description`.
 `Mode` is editable and is not limited to `master` and `slave`. `Width` is scalar
-text, so symbolic legacy widths can round-trip as warnings.
+text, so symbolic legacy widths can round-trip as warnings. An unknown
+`Direction` stays visible until you choose a replacement. Validation still
+blocks saving an invalid direction.
 
 Rows can be added, duplicated, deleted, searched, saved, and reverted. The YAML
 preview shows the exact definition that will be written.

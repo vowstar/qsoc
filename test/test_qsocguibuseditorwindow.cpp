@@ -9,6 +9,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QLabel>
@@ -136,6 +137,34 @@ zzz:
     const QSocBusDefinition definition = window.signalModeModelForTest()->definition();
     QCOMPARE(definition.libraryName, QString("zzz"));
     QCOMPARE(definition.busName, QString("zzz"));
+
+    auto *table = window.findChild<QTableView *>(QStringLiteral("busSignalTableView"));
+    QVERIFY(table);
+    const auto direction = table->model()->index(0, BusSignalModeModel::DirectionColumn);
+    QCOMPARE(direction.data().toString(), QString("sideways"));
+    auto *delegate = table->itemDelegateForColumn(direction.column());
+    QVERIFY(delegate);
+    auto *editor = qobject_cast<QComboBox *>(delegate->createEditor(table, {}, direction));
+    QVERIFY(editor);
+    delegate->setEditorData(editor, direction);
+    delegate->setModelData(editor, table->model(), direction);
+    QCOMPARE(direction.data().toString(), QString("sideways"));
+    editor->setCurrentText("out");
+    delegate->setModelData(editor, table->model(), direction);
+    QCOMPARE(direction.data().toString(), QString("out"));
+
+    const auto mode = table->model()->index(0, BusSignalModeModel::ModeColumn);
+    QVERIFY(table->model()->setData(mode, "slave"));
+    auto *modeDelegate = table->itemDelegateForColumn(mode.column());
+    QVERIFY(modeDelegate);
+    auto *modeEditor = qobject_cast<QComboBox *>(modeDelegate->createEditor(table, {}, mode));
+    QVERIFY(modeEditor);
+    modeDelegate->setEditorData(modeEditor, mode);
+    QCOMPARE(modeEditor->currentIndex(), modeEditor->findText("slave"));
+    QVERIFY(table->model()->setData(mode, "custom"));
+    modeDelegate->setEditorData(modeEditor, mode);
+    QCOMPARE(modeEditor->currentText(), QString("custom"));
+    QCOMPARE(modeEditor->currentIndex(), -1);
 }
 
 void Test::mainWindowDoubleClickOpensBusEditor()
@@ -279,6 +308,13 @@ void Test::csvImportDialogShowsPreview()
     auto *warnings = dialog.findChild<QListWidget *>(QStringLiteral("busCsvWarningList"));
     QVERIFY(warnings);
     QCOMPARE(warnings->count(), 1);
+
+    auto *library = dialog.findChild<QComboBox *>(QStringLiteral("busCsvLibraryCombo"));
+    QVERIFY(library);
+    library->addItems({"first", "second"});
+    dialog.setTarget("second", "custom");
+    QCOMPARE(library->currentIndex(), library->findText("second"));
+    QCOMPARE(dialog.busName(), QString("custom"));
 }
 
 void Test::importsCsvRowsBeforeSave()

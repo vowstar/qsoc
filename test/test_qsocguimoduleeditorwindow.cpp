@@ -10,6 +10,7 @@
 
 #include <memory>
 #include <QAction>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QGraphicsItem>
@@ -333,6 +334,17 @@ uart:
 
     ModuleEditorWindow window(nullptr, &projectManager);
     window.openFile(moduleFile);
+
+    auto *table = window.findChild<QTableView *>(QStringLiteral("moduleBusInterfaceTableView"));
+    QVERIFY(table);
+    const auto bus      = table->model()->index(0, ModuleBusInterfaceModel::BusColumn);
+    auto      *delegate = table->itemDelegateForColumn(bus.column());
+    QVERIFY(delegate);
+    auto *editor = qobject_cast<QComboBox *>(delegate->createEditor(table, {}, bus));
+    QVERIFY(editor);
+    delegate->setEditorData(editor, bus);
+    QCOMPARE(editor->currentText(), QString("ctrl"));
+    QCOMPARE(editor->currentIndex(), editor->findText("ctrl"));
 
     QVERIFY(window.busInterfaceModelForTest()->setData(
         window.busInterfaceModelForTest()->index(0, ModuleBusInterfaceModel::BusColumn),

@@ -5,6 +5,7 @@
 
 #include "common/qsocverilogutils.h"
 #include "gui/buseditorwindow/buseditorwindow.h"
+#include "gui/qsoccombobox.h"
 
 #include <algorithm>
 #include <functional>
@@ -238,7 +239,7 @@ bool getInterfaceDialogResult(
 
     busCombo->setEditable(true);
     busCombo->addItems(busNames);
-    busCombo->setCurrentText(defaults.busName);
+    qsocSetComboValue(busCombo, defaults.busName);
     modeCombo->setEditable(true);
 
     const auto updateModes = [&modeCombo, &modeProvider](const QString &busName) {
@@ -246,13 +247,13 @@ bool getInterfaceDialogResult(
         modeCombo->clear();
         modeCombo->addItems(modeProvider ? modeProvider(busName) : QStringList());
         if (!currentMode.isEmpty()) {
-            modeCombo->setCurrentText(currentMode);
+            qsocSetComboValue(modeCombo, currentMode);
         } else if (modeCombo->count() == 0) {
-            modeCombo->setCurrentText(QStringLiteral("master"));
+            qsocSetComboValue(modeCombo, QStringLiteral("master"));
         }
     };
     updateModes(defaults.busName);
-    modeCombo->setCurrentText(defaults.mode);
+    qsocSetComboValue(modeCombo, defaults.mode);
 
     layout->addRow(ModuleEditorWindow::tr("Interface:"), nameEdit);
     layout->addRow(ModuleEditorWindow::tr("Bus:"), busCombo);

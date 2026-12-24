@@ -37,7 +37,9 @@ configuration dialog immediately. Clock and reset targets grow another input
 port whenever all their inputs are connected.
 
 Primitives assigned to the same controller are enclosed in a dashed frame.
-Right-click inside a frame to edit that controller.
+Right-click inside a frame to edit that controller. In a primitive's
+controller list, cancelling `New Controller...` keeps the previous selection.
+Entering an existing name selects that controller and keeps its settings.
 
 == Drawing and Configuring
 <gui-prc-drawing>

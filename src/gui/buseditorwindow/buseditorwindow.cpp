@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "buseditorwindow.h"
+#include "gui/qsoccombobox.h"
 
 #include <yaml-cpp/yaml.h>
 
@@ -10,7 +11,6 @@
 #include <utility>
 #include <QAction>
 #include <QCloseEvent>
-#include <QComboBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
@@ -19,61 +19,8 @@
 #include <QListWidget>
 #include <QSplitter>
 #include <QStatusBar>
-#include <QStyledItemDelegate>
 #include <QToolBar>
 #include <QVBoxLayout>
-
-namespace {
-
-class ComboBoxDelegate : public QStyledItemDelegate
-{
-public:
-    ComboBoxDelegate(QStringList items, bool editable, QObject *parent = nullptr)
-        : QStyledItemDelegate(parent)
-        , m_items(std::move(items))
-        , m_editable(editable)
-    {}
-
-    QWidget *createEditor(
-        QWidget *parent, const QStyleOptionViewItem &option, const QModelIndex &index) const override
-    {
-        Q_UNUSED(option)
-        Q_UNUSED(index)
-        auto *combo = new QComboBox(parent);
-        combo->setEditable(m_editable);
-        combo->addItems(m_items);
-        return combo;
-    }
-
-    void setEditorData(QWidget *editor, const QModelIndex &index) const override
-    {
-        auto *combo = qobject_cast<QComboBox *>(editor);
-        if (!combo)
-            return;
-        const QString value = index.data(Qt::EditRole).toString();
-        const int     found = combo->findText(value);
-        if (found >= 0) {
-            combo->setCurrentIndex(found);
-        } else {
-            combo->setEditText(value);
-        }
-    }
-
-    void setModelData(
-        QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const override
-    {
-        auto *combo = qobject_cast<QComboBox *>(editor);
-        if (!combo)
-            return;
-        model->setData(index, combo->currentText(), Qt::EditRole);
-    }
-
-private:
-    QStringList m_items;
-    bool        m_editable = false;
-};
-
-} // namespace
 
 BusEditorWindow::BusEditorWindow(QWidget *parent, QSocProjectManager *projectManager)
     : QMainWindow(parent)
@@ -137,13 +84,13 @@ void BusEditorWindow::setupUi()
     tableView->verticalHeader()->setVisible(false);
     tableView->setItemDelegateForColumn(
         BusSignalModeModel::ModeColumn,
-        new ComboBoxDelegate({"master", "slave", "system"}, true, tableView));
+        new QSocComboDelegate({"master", "slave", "system"}, true, tableView));
     tableView->setItemDelegateForColumn(
         BusSignalModeModel::DirectionColumn,
-        new ComboBoxDelegate({"in", "out", "inout"}, false, tableView));
+        new QSocComboDelegate({"in", "out", "inout"}, false, tableView));
     tableView->setItemDelegateForColumn(
         BusSignalModeModel::QualifierColumn,
-        new ComboBoxDelegate(
+        new QSocComboDelegate(
             {"", "clock", "reset", "power", "ground", "data", "control"}, true, tableView));
     tableLayout->addWidget(tableView);
     splitter->addWidget(tablePanel);
