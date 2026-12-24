@@ -39,6 +39,11 @@ private slots:
             QCOMPARE(menu.exec(), 2);
             QCOMPARE(menu.exec(), 0);
             QCOMPARE(menu.exec(), 1);
+            menu.setHighlight(0);
+            menu.setItems({{"first", {}}, {"second", {}, true}, {"third", {}}});
+            QCOMPARE(menu.exec(), 2);
+            QCOMPARE(menu.exec(), 1);
+            QCOMPARE(menu.exec(), 2);
             menu.setSearchable(false);
             menu.setHighlight(0);
             QCOMPARE(menu.exec(), 1);
@@ -79,6 +84,8 @@ private slots:
             "\033[<32;1;18M\033[<2;1;18M\033[<0;1;18m" /* drag, right, release */
             "\033[<0;14;20M\033[<0;1;18M"              /* last, first */
             "sec\033[<0;1;19M\033[<0;1;18M"            /* filtered blank, match */
+            "\033OB\r\033OA\r"                         /* application cursor keys */
+            "th\033[B\r"                               /* filtered index */
             "\033[B\r"                                 /* keyboard */
             "\033[<64;1;3M\033[<0;1;3M"                /* wheel up wraps, first after scroll */
             "\rq"
@@ -92,6 +99,8 @@ private slots:
         QCOMPARE(child.exitStatus(), QProcess::NormalExit);
         const QByteArray output = child.readAllStandardOutput();
         QVERIFY2(child.exitCode() == 0, output.constData());
+        QVERIFY(output.contains(">* second"));
+        QVERIFY(output.contains(">  third"));
         QVERIFY(output.contains("问题末尾"));
         QVERIFY(output.contains("风险不可撤销"));
         QVERIFY(output.contains("保留原状"));

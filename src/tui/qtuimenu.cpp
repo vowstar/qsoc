@@ -116,9 +116,13 @@ void QTuiMenu::setTitle(const QString &title)
 void QTuiMenu::setItems(const QList<MenuItem> &items)
 {
     this->items = items;
-    for (auto &item : this->items) {
+    for (int i = 0; i < this->items.size(); ++i) {
+        auto &item = this->items[i];
         item.label = menuText(item.label);
         item.hint  = menuText(item.hint);
+        if (item.marked) {
+            highlighted = i;
+        }
     }
 }
 void QTuiMenu::setHighlight(int index)
@@ -329,6 +333,10 @@ int QTuiMenu::exec()
                                 .arg(itemsTotal);
                 } else if (searchable) {
                     line = QStringLiteral("  Search: ") + searchQuery + QStringLiteral("_");
+                    const auto keys = QStringLiteral("  Up/Down  Enter  Esc");
+                    if (searchQuery.isEmpty() && line.size() + keys.size() <= menuW) {
+                        line += keys;
+                    }
                 } else if (scrollable) {
                     line = QStringLiteral("  Up/Down/Wheel+Enter/ESC");
                 } else {
@@ -343,7 +351,9 @@ int QTuiMenu::exec()
                     const MenuItem &item   = items[rawIdx];
                     const QChar     mark   = item.marked ? QLatin1Char('*') : QLatin1Char(' ');
                     if (searchable) {
-                        line = QString("%1 %2").arg(mark).arg(item.label);
+                        const QChar cursor = visIdx == highlighted ? QLatin1Char('>')
+                                                                   : QLatin1Char(' ');
+                        line = QString("%1%2 %3").arg(cursor).arg(mark).arg(item.label);
                     } else {
                         line = QString("%1 %2 %3").arg(mark).arg(rawIdx + 1, 2).arg(item.label);
                     }
@@ -499,7 +509,7 @@ int QTuiMenu::exec()
 
         if (byte == 0x1B) {
             char seq[2] = {};
-            if (readByte(&seq[0], 50) && seq[0] == '[') {
+            if (readByte(&seq[0], 50) && (seq[0] == '[' || seq[0] == 'O')) {
                 if (readByte(&seq[1], 50)) {
                     if (seq[1] == 'A') {
                         moveUp();
@@ -507,6 +517,8 @@ int QTuiMenu::exec()
                     } else if (seq[1] == 'B') {
                         moveDown();
                         renderOverlay();
+                    } else if (seq[0] == 'O') {
+                        continue;
                     } else if (seq[1] == '5' || seq[1] == '6') {
                         char end = 0;
                         if (readByte(&end, 50) && end == '~' && review) {

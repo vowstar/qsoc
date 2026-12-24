@@ -439,7 +439,10 @@ The following commands are available during an interactive session:
     [List memory topics; `/memory <name>` edits the body in `$EDITOR`;
      `/memory rm <name>` deletes a topic. `#<fact>` saves a project memory
      directly without an LLM turn.],
-    [`/model [id]`], [Show or switch the active model],
+    [`/model [id]`],
+    [Use `Up` and `Down` to move `>` from the active model (`*`), then press
+     `Enter`. Type part of a label or ID to filter the list. `Esc` clears the
+     filter or closes the menu. `/model <id>` selects the entry directly.],
     [`/plan [on|off]`],
     [Toggle read-only plan mode (or press *Shift+Tab*). While on, the agent
      may only explore and ask questions until it calls `exit_plan_mode` and
