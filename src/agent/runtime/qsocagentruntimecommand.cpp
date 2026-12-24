@@ -15,6 +15,7 @@
 #include "agent/mcp/qsocmcpclient.h"
 #include "agent/mcp/qsocmcpmanager.h"
 #include "agent/protocol/qsocmessagemarkup.h"
+#include "agent/protocol/qsocmodelchoices.h"
 #include "agent/qsocagent.h"
 #include "agent/qsocagentdefinitionregistry.h"
 #include "agent/qsocdispatchpolicy.h"
@@ -278,7 +279,7 @@ bool QSocAgentRuntime::executeCommand(const QString &input, bool echoInput)
         emitOutput(QStringLiteral(
             "Commands\n"
             "  /help /status /context /cost /cache /compact /clear\n"
-            "  /model [id] /effort [level] /plan\n"
+            "  /model [id|name] /effort [level] /plan\n"
             "  /resume [id] /rewind /branch [name] /rename <title> /diff /btw <question>\n"
             "  /memory /goal /agents /agents-history /mcp /loop\n"
             "  /cwd [path] /project [path] /ssh [target] /local\n"
@@ -291,28 +292,33 @@ bool QSocAgentRuntime::executeCommand(const QString &input, bool echoInput)
         return true;
     }
     if (cmd == QStringLiteral("/model")) {
-        for (const auto &warning : d->llmService->modelWarnings())
+        const auto choices = modelChoices();
+        for (const auto &warning : choices.warnings)
             emitOutput(warning + QLatin1Char('\n'));
-        QString selected = rest;
-        if (selected.isEmpty() && d->menu) {
-            const auto  models = availableModels();
+        const auto ids = choices.names.keys();
+        if (!rest.isEmpty()) {
+            const auto exact = choices.resolve(rest);
+            if (exact.isEmpty())
+                emitOutput(QStringLiteral("Unknown model: %1\n").arg(rest));
+            else if (exact.size() > 1)
+                emitOutput(QStringLiteral("Ambiguous model name '%1'. Choose an ID: %2\n")
+                               .arg(rest, exact.join(", ")));
+            else
+                setCurrentModel(exact.first());
+        } else if (d->menu && !ids.isEmpty()) {
             QList<bool> marked;
-            QStringList labels, descriptions;
-            for (const auto &model : models) {
-                marked.append(model == currentModelId());
-                const auto entry = d->llmService->getModelConfig(model);
-                labels.append(entry.name);
-                descriptions.append(entry.name == model ? QString() : model);
+            QStringList labels;
+            for (const auto &id : ids) {
+                marked.append(id == currentModelId());
+                labels.append(choices.label(id));
             }
-            const int index = d->menu(QStringLiteral("Model"), labels, descriptions, marked);
-            if (index >= 0 && index < models.size())
-                selected = models[index];
+            const int index = d->menu(QStringLiteral("Model"), labels, {}, marked);
+            if (index >= 0 && index < ids.size())
+                setCurrentModel(ids[index]);
+        } else {
+            emitOutput(
+                QStringLiteral("Model: %1\nAvailable: %2\n").arg(currentModelId(), ids.join(", ")));
         }
-        if (!selected.isEmpty())
-            setCurrentModel(selected);
-        else
-            emitOutput(QStringLiteral("Model: %1\nAvailable: %2\n")
-                           .arg(currentModelId(), availableModels().join(", ")));
         return true;
     }
     if (cmd == QStringLiteral("/effort")) {

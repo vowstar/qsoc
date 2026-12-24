@@ -81,7 +81,7 @@ public:
     /** @brief Read the policy from the `agent.dispatch` and `llm.models` nodes. */
     static QSocDispatchPolicy fromNodes(
         const YAML::Node          &dispatch,
-        const YAML::Node          &models,
+        const YAML::Node          &modelNodes,
         const QSocHostCatalog     *catalog,
         const QSocSshConfigParser *sshConfig);
 

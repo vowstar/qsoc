@@ -408,6 +408,40 @@ agent:
         self.assertEqual(result['final_text'], 'MOCKDONE')
         self.assertIsNone(daemon.poll())
 
+    def test_model_menu_fills_before_switching(self):
+        config = Path(self.env['QSOC_HOME']) / 'qsoc.yml'
+        entry = ('    z-preview:\n'
+                 '      name: Preview Engine\n'
+                 '      model: mock-model\n'
+                 f'      url: http://127.0.0.1:{self.server.server_port}/v1/chat/completions\n')
+        config.write_text(config.read_text().replace('  models:\n', '  models:\n' + entry))
+        _, fd = self.tui()
+        os.write(fd, b'/model\r')
+        menu = self.read_pty(fd, 0.3)
+        self.assertIn(b'Preview Engine', menu)
+        self.assertNotIn(b'z-preview', menu)
+        os.write(fd, b'\x1bOB\t')
+        self.assertIn(b'/model Preview Engine', self.read_pty(fd, 0.3))
+        self.assertNotIn('model: z-preview', config.read_text())
+        os.write(fd, b'\r')
+        self.read_pty(fd, 0.4)
+        self.assertIn('model: z-preview', config.read_text())
+        os.write(fd, b'/model mook')
+        self.assertIn(b'Did you mean?', self.read_pty(fd, 0.3))
+        os.write(fd, b'\r')
+        self.assertIn(b'/model mock', self.read_pty(fd, 0.3))
+        self.assertIn('model: z-preview', config.read_text())
+        self.assertFalse(Mock.requests)
+
+    def test_unsuccessful_history_search_preserves_draft(self):
+        _, fd = self.tui()
+        draft = b'unsent draft with no history'
+        os.write(fd, draft + b'\x12')
+        self.assertIn(b'failing bck-i-search', self.read_pty(fd, 0.3))
+        os.write(fd, b'\r')
+        self.assertIn(draft, self.read_pty(fd, 0.3))
+        self.assertFalse(Mock.requests)
+
     def test_menu_nonce_and_abort(self):
         _, path = self.daemon()
         client = self.client(path)

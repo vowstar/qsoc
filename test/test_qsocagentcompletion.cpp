@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "agent/services/qagentcompletion.h"
+#include "cli/qsoccommandcompletion.h"
+#include "common/qsocchoicesearch.h"
 #include "qsoc_test.h"
 
 #include <QDir>
@@ -25,6 +27,93 @@ private slots:
         if (file.open(QIODevice::WriteOnly)) {
             file.close();
         }
+    }
+
+    void rankedChoicesPreserveOriginalIndices()
+    {
+        const QStringList labels{"Old tool", "toolkit", "tool", "Tools", "Another"};
+        const auto        literal = QSocChoiceSearch::match("TOOL", labels);
+        QCOMPARE(literal.indices, QList<int>({2, 3, 1, 0}));
+        QVERIFY(!literal.suggested);
+        QCOMPARE(QSocChoiceSearch::match("", labels).indices, QList<int>({0, 1, 2, 3, 4}));
+        QCOMPARE(
+            QSocChoiceSearch::match("remote", labels, {"", "a remote host"}).indices,
+            QList<int>({1}));
+        const auto near = QSocChoiceSearch::match(
+            "offical", {"Typical", "office", "Fast (Official)", "official", "offixal"});
+        QVERIFY(near.suggested);
+        QCOMPARE(near.indices, QList<int>({2, 3, 4, 1}));
+        QVERIFY(QSocChoiceSearch::match("xy", labels).indices.isEmpty());
+        QVERIFY(QSocChoiceSearch::match(QString(5000, 'x'), labels).indices.isEmpty());
+    }
+
+    void commandAndEffortCompletion()
+    {
+        QSocCommandCompletion completion;
+        completion.commands = {"/model", "/help", "/agents", "/agents-history", "/effort"};
+        completion.effort   = "high";
+        const auto commands = completion.complete("/modle");
+        QCOMPARE(commands.replacements, QStringList({"/model "}));
+        QVERIFY(!commands.submitOnEnter);
+        QVERIFY(completion.complete("/agents").labels.isEmpty());
+        QCOMPARE(completion.complete("/HELP").replacements, QStringList({"/help "}));
+        QVERIFY(completion.complete("/tmp/model").labels.isEmpty());
+        QVERIFY(completion.complete(" /mod").labels.isEmpty());
+        QVERIFY(completion.complete("/model\n/exit").labels.isEmpty());
+        QVERIFY(completion.complete("/effort high").labels.isEmpty());
+        const auto efforts = completion.complete("/effort ");
+        QCOMPARE(efforts.highlight, 3);
+        QCOMPARE(efforts.labels[3], QString("* high"));
+        QVERIFY(efforts.submitOnEnter);
+        const auto typo = completion.complete("/effort hgh");
+        QCOMPARE(typo.replacements, QStringList({"/effort high"}));
+        QVERIFY(!typo.submitOnEnter);
+        QCOMPARE(completion.complete("/effort hihg").replacements, typo.replacements);
+        completion.levels = {"off", "low"};
+        QVERIFY(completion.complete("/effort high").labels.isEmpty());
+    }
+
+    void modelCompletionHidesUniqueKeys()
+    {
+        QSocCommandCompletion completion;
+        completion.model        = "two";
+        completion.models.names = {{"one", "Engine (Official)"}, {"two", "Engine (Local)"}};
+        const auto all          = completion.complete("/model ");
+        QCOMPARE(all.labels, QStringList({"  Engine (Official)", "* Engine (Local)"}));
+        QCOMPARE(all.highlight, 1);
+        QVERIFY(all.submitOnEnter);
+        QCOMPARE(completion.complete("/model on").labels, all.labels.mid(0, 1));
+        QCOMPARE(
+            completion.complete("/model loc").replacements, QStringList({"/model Engine (Local)"}));
+        QVERIFY(completion.complete("/model Engine (Local)").labels.isEmpty());
+        QVERIFY(completion.complete("/model one").labels.isEmpty());
+        const auto typo = completion.complete("/model offical");
+        QVERIFY(!typo.submitOnEnter);
+        QCOMPARE(typo.replacements, QStringList({"/model Engine (Official)"}));
+        QCOMPARE(completion.complete("/model official").labels, typo.labels);
+        QVERIFY(completion.complete("/model officalxyz").labels.isEmpty());
+
+        completion.models.names.insert("three", "Engine (Local)");
+        const auto ambiguous = completion.complete("/model Engine (Local)");
+        QCOMPARE(
+            ambiguous.labels, QStringList({"  (three) Engine (Local)", "* (two) Engine (Local)"}));
+        QCOMPARE(ambiguous.replacements, QStringList({"/model three", "/model two"}));
+        QVERIFY(!ambiguous.submitOnEnter);
+        completion.models.names.insert("Engine (Official)", "Studio");
+        QCOMPARE(completion.models.resolve("Engine (Official)"), QStringList({"Engine (Official)"}));
+        QCOMPARE(completion.models.argument("one"), QString("one"));
+        completion.models.names.insert("extra", " Padded ");
+        QCOMPARE(completion.models.argument("extra"), QString("extra"));
+    }
+
+    void fileCompletionRanksEditsAboveSubsequences()
+    {
+        const int near = QAgentCompletionEngine::fuzzyScore("src/engine.cpp", "engien.cpp");
+        QVERIFY(near > 0);
+        QVERIFY(near < QAgentCompletionEngine::fuzzyScore("src/engien.cpp", "engien.cpp"));
+        QVERIFY(near > QAgentCompletionEngine::fuzzyScore("src/en___gi___en.cpp", "engien.cpp"));
+        QVERIFY(QAgentCompletionEngine::fuzzyScore("src/engine.cpp", "engne") > 0);
+        QVERIFY(QAgentCompletionEngine::fuzzyScore("src/engine.cpp", "src/engin.cpp") > 0);
     }
 
     void testFuzzyScoreExactBasename()

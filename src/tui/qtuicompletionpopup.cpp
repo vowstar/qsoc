@@ -23,7 +23,9 @@ void QTuiCompletionPopup::render(QTuiScreen &screen, int startY, int width)
         return;
 
     const int     count    = qMin(static_cast<int>(items.size()), itemLimit);
-    const QString footer   = width >= 28   ? QStringLiteral("  Tab/Enter pick  Esc back")
+    const QString footer   = submitOnEnter && width >= 35
+                                 ? QStringLiteral("  Up/Down  Tab fill  Enter select  Esc")
+                             : width >= 28 ? QStringLiteral("  Tab/Enter fill  Esc back")
                              : width >= 18 ? QStringLiteral("Tab pick  Esc back")
                                            : QStringLiteral("Tab  Esc");
     int           boxWidth = QTuiText::visualWidth(title) + 4;
@@ -51,6 +53,7 @@ void QTuiCompletionPopup::render(QTuiScreen &screen, int startY, int width)
         screen.putString(
             0, y++, padded("  " + title), true, false, false, QTuiFgColor::Yellow, MENU_BG_NORMAL);
 
+    itemBounds = QRect(0, y, boxWidth, count);
     for (int i = viewStart; i < viewStart + count; ++i) {
         const bool    selected = i == highlight;
         const bool    colored  = selected && colorEnabled;
@@ -67,6 +70,12 @@ void QTuiCompletionPopup::render(QTuiScreen &screen, int startY, int width)
     if (rows >= 2)
         screen.putString(
             0, y, padded(footer), false, false, false, QTuiFgColor::Default, MENU_BG_NORMAL);
+}
+
+int QTuiCompletionPopup::indexAt(int column, int row) const
+{
+    return lineCount() && itemBounds.contains(column, row) ? viewStart + row - itemBounds.top()
+                                                           : -1;
 }
 
 void QTuiCompletionPopup::setMaxHeight(int rows)
@@ -90,7 +99,9 @@ void QTuiCompletionPopup::setVisible(bool visible)
 
 void QTuiCompletionPopup::setItems(const QStringList &items)
 {
-    this->items = items;
+    this->items   = items;
+    itemBounds    = {};
+    submitOnEnter = false;
     /* Hints are item-aligned; reset whenever the item list changes so a
      * stale hint cannot leak across two unrelated popup invocations. */
     hints.clear();

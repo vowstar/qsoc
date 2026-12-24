@@ -59,6 +59,7 @@ class QSocTaskForecast;
 struct AgentRemoteState;
 struct QSocAskUserOption;
 struct QSocAskUserResult;
+struct QSocModelChoices;
 struct QSocPlanApproval;
 struct QSocContextRestore;
 
@@ -540,7 +541,8 @@ public:
     /* Model / effort controls. */
 
     /** Available model ids. */
-    [[nodiscard]] QStringList availableModels() const;
+    [[nodiscard]] QStringList      availableModels() const;
+    [[nodiscard]] QSocModelChoices modelChoices() const;
     /** Current model id (empty = default). */
     [[nodiscard]] QString     currentModelId() const;
     [[nodiscard]] QString     currentModelName() const;

@@ -9,6 +9,7 @@
 #include "cli/qsocagentinputhistory.h"
 #include "cli/qsocagenttaskmodel.h"
 #include "cli/qsoccliworker.h"
+#include "cli/qsoccommandcompletion.h"
 #include "cli/qsocresourceformat.h"
 #include "common/qsocinterrupt.h"
 #include "common/qsocmessageauthority.h"
@@ -185,7 +186,7 @@ bool QSocCliWorker::runAgentClientLoop(
     QTimer resourceDeadline;
     resourceDeadline.setSingleShot(true);
     QString               resumeHint;
-    QStringList           effortLevels{"off", "low", "medium", "high"};
+    QSocCommandCompletion completions;
     bool                  queryStreamed = false;
     QSocAgentInputHistory inputHistory;
     QStringList           history;
@@ -195,24 +196,36 @@ bool QSocCliWorker::runAgentClientLoop(
         ghost.clear();
         inputWidget.setGhostText({});
     };
-    QString             searchDraft;
-    QString             searchQuery;
-    QString             searchResult;
-    bool                searching = false;
-    QAgentHistorySearch historySearch(history);
-    int                 historyPosition = 0;
-    QString             draft;
-    QStringList         commandNames;
-    QString             completionQuery;
-    int                 completionStart = -1;
-    bool                fileCompletion  = false;
-    QTimer              completionTimer;
+    QString                       searchDraft;
+    QString                       searchResult;
+    QAgentHistorySearch           historySearch(history);
+    int                           historyPosition = 0;
+    QString                       draft;
+    QSocCommandCompletion::Result commandCompletion;
+    QString                       completionQuery;
+    int                           completionStart = -1;
+    QTimer                        completionTimer;
     completionTimer.setSingleShot(true);
     completionTimer.setInterval(100);
     const auto hideCompletion = [&] {
+        completionTimer.stop();
+        commandCompletion = {};
         compositor.completionPopup().setVisible(false);
         inputMonitor.setSubmitBlocked(false);
         completionStart = -1;
+    };
+
+    const auto showHistoryMatch = [&] {
+        const auto query = inputMonitor.getInputBuffer();
+        const auto match = historySearch.findNext(query);
+        searchResult     = match.index < 0 ? searchDraft : match.text;
+        inputWidget.setSearchMode(true, query, match.text, match.index < 0);
+        compositor.invalidate();
+    };
+    const auto finishHistorySearch = [&](const QString &text) {
+        inputWidget.setSearchMode(false, {}, {}, false);
+        inputMonitor.setSubmitBlocked(false);
+        inputMonitor.setInputBuffer(text);
     };
 
     QSocTranscriptRenderer renderer(compositor);
@@ -274,6 +287,7 @@ bool QSocCliWorker::runAgentClientLoop(
         if (state.contains("messages"))
             focus.leave();
         if (state.contains("commands")) {
+            auto &commandNames = completions.commands;
             commandNames.clear();
             for (const auto &value : state.value("commands").toArray())
                 commandNames.append(value.toString());
@@ -281,17 +295,27 @@ bool QSocCliWorker::runAgentClientLoop(
             commandNames.append("/details");
             if (client.hasCapability("resources") && !commandNames.contains("/resources"))
                 commandNames.append("/resources");
+            commandNames.removeDuplicates();
+        }
+        completions.model = state.value("model").toString();
+        if (state.contains("model_names")) {
+            completions.models.names = state.value("model_names").toObject();
+            completions.models.warnings.clear();
+            for (const auto &warning : state.value("model_warnings").toArray())
+                completions.models.warnings.append(warning.toString());
         }
         if (state.contains("resume_command"))
             resumeHint = state.value("resume_command").toString();
-        const QString model = state.value("model_name").toString(state.value("model").toString());
+        const auto model
+            = completions.models.label(completions.model, state.value("model_name").toString());
         focus.setMainTitle(QStringLiteral("QSoC Agent · ") + model);
         statusBarWidget.setModel(model);
-        statusBarWidget.setEffortLevel(state.value("effort").toString());
+        completions.effort = state.value("effort").toString();
+        statusBarWidget.setEffortLevel(completions.effort);
         if (state.value("effort_levels").isArray()) {
-            effortLevels.clear();
+            completions.levels.clear();
             for (const auto &value : state.value("effort_levels").toArray())
-                effortLevels.append(value.toString());
+                completions.levels.append(value.toString());
         }
         planMode = state.value("plan_mode").toBool();
         statusBarWidget.setPlanMode(planMode);
@@ -487,7 +511,7 @@ bool QSocCliWorker::runAgentClientLoop(
                 compositor.invalidate();
                 break;
             case QSocAgentRuntimeEvent::Kind::InputPrediction:
-                if (!running && !searching && !focus.active()
+                if (!running && !inputWidget.isSearchMode() && !focus.active()
                     && inputMonitor.getInputBuffer().isEmpty()
                     && compositor.currentFocus() == QTuiCompositor::FocusOwner::Input) {
                     ghost = event.text;
@@ -547,24 +571,28 @@ bool QSocCliWorker::runAgentClientLoop(
                 compositor.render();
                 break;
             case QSocAgentRuntimeEvent::Kind::ModelChanged: {
-                const QString label = event.secondary.isEmpty() ? event.text : event.secondary;
+                completions.model = event.text;
+                const auto label  = completions.models.label(event.text, event.secondary);
                 focus.setMainTitle(QStringLiteral("QSoC Agent · ") + label);
                 statusBarWidget.setModel(label);
                 if (event.json.is_object() && event.json.contains("effort_levels")
                     && event.json.at("effort_levels").is_array()) {
-                    effortLevels.clear();
+                    completions.levels.clear();
                     for (const auto &value : event.json.at("effort_levels")) {
                         if (value.is_string())
-                            effortLevels.append(QString::fromStdString(value.get<std::string>()));
+                            completions.levels.append(
+                                QString::fromStdString(value.get<std::string>()));
                     }
-                    statusBarWidget.setEffortLevel(
-                        QString::fromStdString(event.json.value("effort", std::string())));
+                    completions.effort = QString::fromStdString(
+                        event.json.value("effort", std::string()));
+                    statusBarWidget.setEffortLevel(completions.effort);
                 }
                 compositor.render();
                 break;
             }
             case QSocAgentRuntimeEvent::Kind::EffortChanged:
-                statusBarWidget.setEffortLevel(event.text);
+                completions.effort = event.text;
+                statusBarWidget.setEffortLevel(completions.effort);
                 compositor.render();
                 break;
             case QSocAgentRuntimeEvent::Kind::PlanModeChanged:
@@ -699,7 +727,7 @@ bool QSocCliWorker::runAgentClientLoop(
         if (reply.contains("error"))
             compositor.printContent("Error: " + reply.value("error").toString() + "\n");
         const auto result = reply.value("result").toObject();
-        if (result.contains("items") && fileCompletion && completionStart >= 0
+        if (result.contains("items") && completionStart >= 0
             && result.value("query").toString() == completionQuery) {
             QStringList items;
             for (const auto &value : result.value("items").toArray())
@@ -736,50 +764,30 @@ bool QSocCliWorker::runAgentClientLoop(
         compositor.render();
     });
     connect(&inputMonitor, &QAgentInputMonitor::inputChanged, &compositor, [&](const QString &text) {
-        if (searching) {
-            searchQuery = text;
+        if (inputWidget.isSearchMode()) {
             historySearch.rewind();
-            const auto match = historySearch.findNext(searchQuery);
-            searchResult     = match.text;
-            inputWidget.setSearchMode(true, searchQuery, match.text, match.index < 0);
-            compositor.invalidate();
+            showHistoryMatch();
             return;
         }
         clearSuggestion();
         inputWidget.setText(text);
         inputWidget.setCursorPos(inputMonitor.getCursorPos());
-        completionTimer.stop();
+        hideCompletion();
         const QString prefix = text.left(inputMonitor.getCursorPos());
-        const bool    effortCompletion
-            = prefix.startsWith(QStringLiteral("/effort "), Qt::CaseInsensitive);
-        if (effortCompletion
-            || (prefix.startsWith('/') && prefix.indexOf(QLatin1Char('/'), 1) < 0
-                && !prefix.contains(QRegularExpression("\\s")))) {
-            fileCompletion  = false;
-            completionStart = 0;
-            QStringList matches;
-            QStringList candidates = commandNames;
-            if (effortCompletion) {
-                candidates.clear();
-                for (const auto &level : effortLevels)
-                    candidates.append(QStringLiteral("/effort ") + level);
-            }
-            for (const auto &name : candidates)
-                if (name.startsWith(prefix, Qt::CaseInsensitive))
-                    matches.append(name);
-            if (matches.size() == 1 && matches.first() == prefix)
-                matches.clear();
+        if (prefix == text)
+            commandCompletion = completions.complete(text);
+        if (!commandCompletion.labels.isEmpty()) {
             auto &popup = compositor.completionPopup();
-            popup.setTitle(effortCompletion ? "Reasoning effort" : "Commands");
-            popup.setItems(matches);
-            popup.setVisible(!matches.isEmpty());
-            inputMonitor.setSubmitBlocked(!matches.isEmpty());
+            popup.setTitle(commandCompletion.title);
+            popup.setItems(commandCompletion.labels);
+            popup.setHighlight(commandCompletion.highlight);
+            popup.setSubmitOnEnter(commandCompletion.submitOnEnter);
+            popup.setVisible(true);
+            inputMonitor.setSubmitBlocked(true);
         } else {
             static const QRegularExpression reference(QStringLiteral(R"((?:^|\s)@([^\s]*)$)"));
             const auto                      match = reference.match(prefix);
-            hideCompletion();
             if (match.hasMatch()) {
-                fileCompletion  = true;
                 completionStart = match.capturedStart(1) - 1;
                 completionQuery = match.captured(1);
                 completionTimer.start();
@@ -790,36 +798,39 @@ bool QSocCliWorker::runAgentClientLoop(
     connect(&completionTimer, &QTimer::timeout, &client, [&] {
         send("complete", {{"query", completionQuery}});
     });
-    connect(&inputMonitor, &QAgentInputMonitor::submitBlockedKey, &inputMonitor, [&](int) {
-        if (searching) {
-            searching = false;
-            inputMonitor.setSubmitBlocked(false);
-            inputWidget.setSearchMode(false, {}, {}, false);
-            inputMonitor.setInputBuffer(searchResult);
+    const auto acceptCompletion = [&](int key) {
+        if (inputWidget.isSearchMode()) {
+            finishHistorySearch(searchResult);
             return;
         }
         const auto &popup = compositor.completionPopup();
-        if (!popup.lineCount() || completionStart < 0)
+        if (!popup.lineCount())
             return;
-        const QString chosen      = popup.getItems().value(popup.getHighlight());
-        const auto    buffer      = inputMonitor.getInputBuffer();
-        const QString replacement = (fileCompletion ? "@" : "") + chosen + " ";
-        const QString completed   = buffer.left(completionStart) + replacement
-                                    + buffer.mid(inputMonitor.getCursorPos());
-        hideCompletion();
-        inputMonitor.setInputBuffer(completed);
-    });
+        const int row = popup.getHighlight();
+        if (!commandCompletion.replacements.isEmpty()) {
+            const bool    submit      = key == 'E' && commandCompletion.submitOnEnter;
+            const QString replacement = commandCompletion.replacements.value(row);
+            inputMonitor.setInputBuffer(replacement);
+            if (submit)
+                inputMonitor.submitNow();
+            return;
+        }
+        if (completionStart < 0)
+            return;
+        const auto buffer = inputMonitor.getInputBuffer();
+        inputMonitor.setInputBuffer(
+            buffer.left(completionStart) + "@" + popup.getItems().value(row) + " "
+            + buffer.mid(inputMonitor.getCursorPos()));
+    };
+    connect(&inputMonitor, &QAgentInputMonitor::submitBlockedKey, &inputMonitor, acceptCompletion);
     connect(
         &inputMonitor, &QAgentInputMonitor::pastedReceived, &inputMonitor, [&](const QString &text) {
             if (compositor.taskOverlay().mode() == QTuiTaskOverlay::Mode::Hidden)
                 inputMonitor.insertText(inputHistory.paste(text));
         });
     connect(&inputMonitor, &QAgentInputMonitor::inputReady, &inputMonitor, [&](const QString &text) {
-        if (searching) {
-            searching = false;
-            inputMonitor.setSubmitBlocked(false);
-            inputWidget.setSearchMode(false, {}, {}, false);
-            inputMonitor.setInputBuffer(searchResult);
+        if (inputWidget.isSearchMode()) {
+            finishHistorySearch(searchResult);
             return;
         }
         const QString trimmed = text.trimmed();
@@ -830,6 +841,18 @@ bool QSocCliWorker::runAgentClientLoop(
             || trimmed == "quit") {
             closing = true;
             mainLoop.quit();
+            return;
+        }
+        if (!leadingSpace && trimmed.compare("/model", Qt::CaseInsensitive) == 0
+            && !completions.models.names.isEmpty()) {
+            for (const auto &warning : std::as_const(completions.models.warnings))
+                compositor.printContent(warning + "\n");
+            inputMonitor.setInputBuffer("/model ");
+            return;
+        }
+        if (!leadingSpace && trimmed.compare("/effort", Qt::CaseInsensitive) == 0
+            && !completions.levels.isEmpty()) {
+            inputMonitor.setInputBuffer("/effort ");
             return;
         }
         if (!leadingSpace
@@ -901,7 +924,7 @@ bool QSocCliWorker::runAgentClientLoop(
         historyPosition = history.size();
         compositor.dismissTopBanner();
         const QString expanded = inputHistory.expand(text);
-        const bool    command  = isKnownClientCommand(expanded, commandNames);
+        const bool    command  = isKnownClientCommand(expanded, completions.commands);
         if (focus.active() && !command) {
             statusBarWidget.setStatus(focus.send(expanded));
             compositor.render();
@@ -936,13 +959,13 @@ bool QSocCliWorker::runAgentClientLoop(
             dismissInterrupt();
         } else if (overlay.mode() != QTuiTaskOverlay::Mode::Hidden) {
             overlay.handleKey(Qt::Key_Escape, false);
-        } else if (searching) {
-            searching = false;
-            inputMonitor.setSubmitBlocked(false);
-            inputWidget.setSearchMode(false, {}, {}, false);
-            inputMonitor.setInputBuffer(searchDraft);
-        } else if (compositor.completionPopup().isVisible()) {
+        } else if (inputWidget.isSearchMode()) {
+            finishHistorySearch(searchDraft);
+        } else if (compositor.completionPopup().isVisible() || completionStart >= 0) {
+            const auto buffer = inputMonitor.getInputBuffer();
             hideCompletion();
+            if (buffer == "/model " || buffer == "/effort ")
+                inputMonitor.setInputBuffer({});
             compositor.invalidate();
         } else if (!focus.escape()) {
             if (!running)
@@ -963,7 +986,7 @@ bool QSocCliWorker::runAgentClientLoop(
         return true;
     };
     connect(&inputMonitor, &QAgentInputMonitor::escEscPressed, &inputMonitor, [&] {
-        if (!running && !focus.active() && !searching
+        if (!running && !focus.active() && !inputWidget.isSearchMode()
             && compositor.taskOverlay().mode() == QTuiTaskOverlay::Mode::Hidden
             && !compositor.completionPopup().isVisible() && inputMonitor.getInputBuffer().isEmpty())
             send("command", {{"input", "/rewind"}});
@@ -996,7 +1019,7 @@ bool QSocCliWorker::runAgentClientLoop(
                 false);
             return;
         }
-        if (searching || (key != 'A' && key != 'B'))
+        if (inputWidget.isSearchMode() || (key != 'A' && key != 'B'))
             return;
         if (compositor.completionPopup().isVisible()) {
             compositor.completionPopup().moveHighlight(key == 'A' ? -1 : 1);
@@ -1010,18 +1033,13 @@ bool QSocCliWorker::runAgentClientLoop(
             historyPosition == history.size() ? draft : history[historyPosition]);
     });
     connect(&inputMonitor, &QAgentInputMonitor::historySearchRequested, &inputMonitor, [&] {
-        if (!searching) {
+        if (!inputWidget.isSearchMode()) {
             searchDraft = inputMonitor.getInputBuffer();
-            searchQuery = searchDraft;
             historySearch.reset();
             hideCompletion();
-            searching = true;
             inputMonitor.setSubmitBlocked(true);
         }
-        const auto match = historySearch.findNext(searchQuery);
-        searchResult     = match.text;
-        inputWidget.setSearchMode(true, searchQuery, match.text, match.index < 0);
-        compositor.invalidate();
+        showHistoryMatch();
     });
     connect(&inputMonitor, &QAgentInputMonitor::externalEditorRequested, &inputMonitor, [&] {
         inputMonitor.stop();
@@ -1039,6 +1057,11 @@ bool QSocCliWorker::runAgentClientLoop(
     connect(&inputMonitor, &QAgentInputMonitor::mouseWheel, &compositor, [&](int direction) {
         if (compositor.taskOverlay().mode() != QTuiTaskOverlay::Mode::Hidden) {
             compositor.taskOverlay().handleKey(direction == 0 ? Qt::Key_Up : Qt::Key_Down, false);
+            return;
+        }
+        if (compositor.completionPopup().isVisible()) {
+            compositor.completionPopup().moveHighlight(direction == 0 ? -1 : 1);
+            compositor.invalidate();
             return;
         }
         if (direction == 0)
@@ -1060,6 +1083,15 @@ bool QSocCliWorker::runAgentClientLoop(
         [&](int button, int col, int row, bool pressed) {
             if (button != 0)
                 return;
+            auto     &popup = compositor.completionPopup();
+            const int index = popup.indexAt(col - 1, row - 1);
+            if (index >= 0) {
+                if (pressed) {
+                    popup.setHighlight(index);
+                    acceptCompletion('E');
+                }
+                return;
+            }
             if (pressed)
                 compositor.selectionStart(col - 1, row - 1);
             else
@@ -1173,9 +1205,9 @@ bool QSocCliWorker::runAgentClientLoop(
             return true;
         }
         if ((key == Qt::Key_Return || key == '\r') && inputMonitor.getInputBuffer().isEmpty()
-            && !ghost.isEmpty() && !searching && !running && !focus.active()) {
+            && !ghost.isEmpty() && !inputWidget.isSearchMode() && !running && !focus.active()) {
             QTimer::singleShot(0, &inputMonitor, [&, accepted = ghost] {
-                if (ghost != accepted || running || searching || focus.active()
+                if (ghost != accepted || running || inputWidget.isSearchMode() || focus.active()
                     || !inputMonitor.getInputBuffer().isEmpty())
                     return;
                 inputMonitor.insertText(accepted);

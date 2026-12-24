@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Huang Rui <vowstar@gmail.com>
 
 #include "agent/services/qagentcompletion.h"
+#include "common/qsocchoicesearch.h"
 
 #include "agent/remote/qsocsshexec.h"
 #include "agent/remote/qsocsshsession.h"
@@ -192,7 +193,15 @@ int QAgentCompletionEngine::fuzzyScore(const QString &path, const QString &query
         return 2000 - idx - path.size();
     }
 
-    /* Tier 4: ordered-character subsequence match */
+    /* A small edit to the requested filename beats a scattered subsequence. */
+    const QString target = query.contains('/') ? lowerPath : basename.toLower();
+    int           edits  = QSocChoiceSearch::typoDistance(lowerQuery, target);
+    if (edits < 0 && !query.contains('.') && target.contains('.'))
+        edits = QSocChoiceSearch::typoDistance(lowerQuery, target.left(target.lastIndexOf('.')));
+    if (edits >= 0)
+        return 1000 - edits;
+
+    /* Ordered-character subsequence match */
     int queryIdx = 0;
     int matches  = 0;
     for (int pathIdx = 0; pathIdx < lowerPath.size() && queryIdx < lowerQuery.size(); pathIdx++) {

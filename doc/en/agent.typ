@@ -430,7 +430,7 @@ The following commands are available during an interactive session:
      directory reached through a symlink is judged by where it really is and
      refused when that is outside the workspace root.],
     [`/diff`], [Review file edits turn-by-turn],
-    [`/effort [level]`], [Show or set effort from the model's allowed levels],
+    [`/effort [level]`], [Choose an effort level supported by the current model],
     [`/local`],
     [Leave SSH remote mode and return to local workspace. The remembered
      binding stays, so the next `/ssh <same target>` or the next interactive
@@ -439,10 +439,11 @@ The following commands are available during an interactive session:
     [List memory topics; `/memory <name>` edits the body in `$EDITOR`;
      `/memory rm <name>` deletes a topic. `#<fact>` saves a project memory
      directly without an LLM turn.],
-    [`/model [id]`],
-    [Use `Up` and `Down` to move `>` from the active model (`*`), then press
-     `Enter`. Type part of a label or ID to filter the list. `Esc` clears the
-     filter or closes the menu. `/model <id>` selects the entry directly.],
+    [`/model [id|name]`],
+    [Choose a model by ID or full display name. An exact ID takes precedence.
+     Only identical names get an ID prefix. Type after `/model ` to
+     search names and IDs. Use *Up* and *Down* to move `>` from the active
+     entry (`*`), then press *Enter*.],
     [`/plan [on|off]`],
     [Toggle read-only plan mode (or press *Shift+Tab*). While on, the agent
      may only explore and ask questions until it calls `exit_plan_mode` and
@@ -601,7 +602,9 @@ Editing and navigation in the prompt:
 External editor and search:
 
 - *Ctrl+X Ctrl+E* or *Ctrl+G*: Edit current input in `$EDITOR`
-- *Ctrl+R*: Reverse-i-search through prompt history (across all projects)
+- *Ctrl+R* searches prompt history across projects, newest first. Press it
+  again for older matches. *Enter* recalls the match for editing. *Esc* or
+  accepting an empty result restores the original draft.
 
 Save and close the editor to return the edited text to the prompt.
 Press Enter in QSoC to submit it.
@@ -740,12 +743,19 @@ History, logs, whole-block copies, and Markdown copies retain the diagram source
 Mouse selection copies displayed diagram characters. Widening the terminal can
 restore a diagram that previously needed source fallback.
 
-Completion and interrupt:
+Completion and interrupt
 
-- `@<name>`: Fuzzy-complete a project file path
-- *Tab* or *Enter* accepts the highlighted completion marked with `>`.
-- *Esc* dismisses an open completion menu. With the menu closed, *Esc*
-  opens the interrupt confirmation during a task.
+- Type `/` for commands or `@` for project files. *Tab* or *Enter* fills
+  the highlighted completion. Keep typing to narrow the list.
+- For `/model` and `/effort`, *Tab* fills the value and *Enter* selects it.
+  If a name is ambiguous or the menu suggests a spelling correction,
+  the first *Enter* only fills the input. Check it before pressing *Enter*
+  again.
+- Searchable menus put exact matches first, followed by prefixes and
+  substrings. If none match, they suggest nearby spellings by edit distance.
+- *Esc* dismisses a completion and keeps typed text. In a separate search
+  menu it clears the filter first. With the menu closed, *Esc* opens the
+  interrupt confirmation during a task.
 
 Input typed while the agent is still starting, *Enter* included, is kept.
 While the agent is executing, *Enter* submits input for the next iteration and
@@ -1235,7 +1245,7 @@ selected effort. Older entries without this field keep unrestricted request
 values and offer their configured default in the menu.
 Switching models with `/model` resets the level to that entry's `effort`
 default and refreshes the available levels. The menu and status bar show
-the model's `name`; configuration references and `/model <id>` use its key.
+the model's `name` and add the key when two names are identical.
 
 The receiving side always reads reasoning from the SSE stream, regardless of
 the `--effort` setting. The first non-empty field of `reasoning_content`,

@@ -24,6 +24,10 @@ private slots:
         QTuiScreen screen(40, 3);
         popup.render(screen, 0, 40);
         QVERIFY(screen.toAnsi().contains("fourth"));
+        QCOMPARE(popup.indexAt(0, 0), -1);
+        QCOMPARE(popup.indexAt(1, 1), 3);
+        QCOMPARE(popup.indexAt(1, 2), -1);
+        QCOMPARE(popup.indexAt(39, 1), -1);
         popup.moveHighlight(1);
         screen.clear();
         popup.render(screen, 0, 40);

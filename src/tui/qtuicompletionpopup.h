@@ -6,6 +6,7 @@
 
 #include "tui/qtuiwidget.h"
 
+#include <QRect>
 #include <QString>
 #include <QStringList>
 
@@ -36,6 +37,8 @@ public:
     void setHints(const QStringList &hints);
 
     void setHighlight(int index);
+    void setSubmitOnEnter(bool enabled) { submitOnEnter = enabled; }
+    int  indexAt(int column, int row) const;
     int  getHighlight() const { return highlight; }
 
     /* Wrapping navigation: delta=+1 next, delta=-1 prev */
@@ -50,6 +53,8 @@ private:
     bool        colorEnabled = true;
     QStringList items;
     QStringList hints;
+    bool        submitOnEnter = false;
+    QRect       itemBounds;
     int         highlight = 0;
     int         viewStart = 0;
     int         maxRows   = MAX_VISIBLE_ITEMS + 2;

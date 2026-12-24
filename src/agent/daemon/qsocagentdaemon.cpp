@@ -7,6 +7,7 @@
 
 #include "agent/protocol/qsocagentprotocol.h"
 #include "agent/protocol/qsocagentruntimeevent.h"
+#include "agent/protocol/qsocmodelchoices.h"
 #include "agent/qsocsubagenttasksource.h"
 #include "agent/remote/qsocagentremote.h"
 #include "agent/services/qagentcompletion.h"
@@ -218,8 +219,11 @@ private:
 
     QJsonObject snapshot(bool transcript = false) const
     {
+        const auto  choices = runtime_->modelChoices();
         QJsonObject result{
             {"model", runtime_->currentModelId()},
+            {"model_names", choices.names},
+            {"model_warnings", QJsonArray::fromStringList(choices.warnings)},
             {"model_name", runtime_->currentModelName()},
             {"effort", runtime_->effortLevel()},
             {"effort_levels", QJsonArray::fromStringList(runtime_->availableEffortLevels())},

@@ -1004,6 +1004,45 @@ private slots:
         QCOMPARE(runtime.currentModelId(), QStringLiteral("alternate"));
     }
 
+    void modelCommandResolvesOnlyExactArguments()
+    {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        QFile file(fixture.filePath(".qsoc.yml"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(
+            "llm:\n"
+            "  model: first\n"
+            "  models:\n"
+            "    first: {name: second, url: https://a.invalid}\n"
+            "    second: {name: Another Name, url: https://b.invalid}\n"
+            "    third: {name: Same Name, url: https://c.invalid}\n"
+            "    fourth: {name: Same Name, url: https://d.invalid}\n");
+        file.close();
+        QSocAgentRuntimeOptions options;
+        options.projectDirectory = fixture.path();
+        QSocAgentRuntime runtime(options);
+        QVERIFY(runtime.executeCommand("/model second"));
+        QCOMPARE(runtime.currentModelId(), QString("second"));
+        QVERIFY(runtime.executeCommand("/model first"));
+        QVERIFY(runtime.executeCommand("/model Another Name"));
+        QCOMPARE(runtime.currentModelId(), QString("second"));
+        QSignalSpy events(&runtime, &QSocAgentRuntime::eventRaised);
+        QVERIFY(runtime.executeCommand("/model Same Name"));
+        QVERIFY(runtime.executeCommand("/model frist"));
+        QCOMPARE(runtime.currentModelId(), QString("second"));
+        QString output;
+        for (const auto &arguments : events) {
+            const auto event = arguments.first().value<QSocAgentRuntimeEvent>();
+            if (event.kind == QSocAgentRuntimeEvent::Kind::Output)
+                output += event.text;
+        }
+        QVERIFY(output.contains("Ambiguous model name"));
+        QVERIFY(output.contains("fourth, third"));
+        QVERIFY(output.contains("Unknown model: frist"));
+        QVERIFY(!output.contains(".invalid"));
+    }
+
     void modelMenusUseNamesAndDeclaredEfforts()
     {
         QTemporaryDir fixture(QDir::tempPath() + QStringLiteral("/test_qsoc_effort_XXXXXX"));
@@ -1071,7 +1110,7 @@ private slots:
         QVERIFY(shown.contains(QStringLiteral("Model A")));
         QCOMPARE(marked.count(true), 1);
         QCOMPARE(marked.indexOf(true), shown.indexOf(QStringLiteral("Model A")));
-        QCOMPARE(hints.at(shown.indexOf(QStringLiteral("Model B"))), QStringLiteral("other"));
+        QVERIFY(hints.isEmpty());
         QCOMPARE(runtime.currentModelId(), QStringLiteral("other"));
         QCOMPARE(runtime.currentModelName(), QStringLiteral("Model B"));
         QCOMPARE(runtime.availableEffortLevels(), QStringList({"off", "low"}));

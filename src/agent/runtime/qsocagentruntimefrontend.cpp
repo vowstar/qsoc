@@ -4,6 +4,7 @@
 #include "agent/runtime/qsocagentruntime.h"
 #include "agent/runtime/qsocagentruntime_p.h"
 
+#include "agent/protocol/qsocmodelchoices.h"
 #include "agent/qsocagent.h"
 #include "agent/qsocagentdefinitionregistry.h"
 #include "agent/qsocfilehistory.h"
@@ -848,6 +849,15 @@ bool QSocAgentRuntime::switchProject(const QString &directory, QString *error)
 QStringList QSocAgentRuntime::availableModels() const
 {
     return d->llmService->availableModels();
+}
+
+QSocModelChoices QSocAgentRuntime::modelChoices() const
+{
+    QSocModelChoices choices;
+    for (const auto &id : availableModels())
+        choices.names.insert(id, d->llmService->getModelConfig(id).name);
+    choices.warnings = d->llmService->modelWarnings();
+    return choices;
 }
 
 QString QSocAgentRuntime::currentModelId() const
