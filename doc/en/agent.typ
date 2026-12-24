@@ -745,8 +745,18 @@ restore a diagram that previously needed source fallback.
 
 Completion and interrupt
 
-- Type `/` for commands or `@` for project files. *Tab* or *Enter* fills
-  the highlighted completion. Keep typing to narrow the list.
+- Type `/` for commands or `@` for project files. Underlining marks the
+  matching text. Dim text after the cursor previews the rest of a prefix.
+  An arrow previews a replacement for the typed word or model name.
+- Commands appear as you type a prefix or a close spelling. For files, type
+  `@` alone or at least three characters of a filename or path after `@`.
+  Email addresses stay plain text. Press *Tab* to see weaker matches, such
+  as a word inside a filename. If the list is closed, *Enter* submits the
+  text as typed.
+- *Tab* fills the highlighted choice without running it. Press *Tab* after
+  a command such as `/model` to start its arguments. For files you can
+  press *Tab* before the list appears. Further edits cancel a pending fill.
+  *Enter* also fills command and file choices.
 - For `/model` and `/effort`, *Tab* fills the value and *Enter* selects it.
   If a name is ambiguous or the menu suggests a spelling correction,
   the first *Enter* only fills the input. Check it before pressing *Enter*

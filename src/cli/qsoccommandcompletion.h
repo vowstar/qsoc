@@ -11,6 +11,7 @@ struct QSocCommandCompletion
     struct Result
     {
         QString     title;
+        QString     prefix;
         QStringList labels;
         QStringList replacements;
         int         highlight     = 0;
@@ -23,7 +24,8 @@ struct QSocCommandCompletion
     QStringList      levels{"off", "low", "medium", "high"};
     QString          effort;
 
-    Result complete(const QString &input) const;
+    Result      complete(const QString &input, bool requested = false) const;
+    static bool suggestFile(const QString &query, const QString &path);
 };
 
 #endif // QSOCCOMMANDCOMPLETION_H

@@ -433,6 +433,41 @@ agent:
         self.assertIn('model: z-preview', config.read_text())
         self.assertFalse(Mock.requests)
 
+    def test_weak_matches_wait_for_tab_and_leave_enter_alone(self):
+        (self.root / 'recall.cpp').touch()
+        _, fd = self.tui()
+        os.write(fd, b'/u')
+        self.assertNotIn(b'Commands', self.read_pty(fd, 0.3))
+        os.write(fd, b'\t')
+        self.assertIn(b'Commands', self.read_pty(fd, 0.3))
+        message = b'Ask @all'
+        os.write(fd, b'\x15' + message)
+        self.assertNotIn(b'@file', self.read_pty(fd, 0.4))
+        os.write(fd, b'\t')
+        screen = self.read_pty(fd, 0.4)
+        self.assertIn(b'@file', screen)
+        self.assertNotIn(b'Ask @recall.cpp', screen)
+        os.write(fd, b'\x1b')
+        self.read_pty(fd, 0.3)
+        os.write(fd, b'\r')
+        self.assertIn(b'MOCKDONE', self.read_pty(fd, 0.8))
+        self.assertTrue(any(m.get('content') == message.decode() for m in Mock.requests[-1]['messages']))
+
+    def test_tab_before_file_results_and_quit_alias(self):
+        (self.root / 'unique-module.sv').touch()
+        process, fd = self.tui()
+        os.write(fd, b'Check @unique-mod\t')
+        self.assertIn(b'Check @unique-module.sv ', self.read_pty(fd, 0.6))
+        os.write(fd, b'\x15@unique-mod\t\x15keep')
+        screen = self.read_pty(fd, 0.5)
+        self.assertIn(b'keep', screen)
+        self.assertNotIn(b'keep@unique-module.sv', screen)
+        os.write(fd, b'\x15/model\t')
+        self.assertIn(b'Tab fill', self.read_pty(fd, 0.3))
+        os.write(fd, b'\x15/quit\r')
+        self.assertEqual(process.wait(timeout=5), 0)
+        self.assertFalse(Mock.requests)
+
     def test_unsuccessful_history_search_preserves_draft(self):
         _, fd = self.tui()
         draft = b'unsent draft with no history'

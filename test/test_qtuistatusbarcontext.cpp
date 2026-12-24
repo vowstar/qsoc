@@ -13,6 +13,42 @@ class Test : public QObject
     Q_OBJECT
 
 private slots:
+    void completionPreviewFollowsTheSelectedValue()
+    {
+        QTuiCompletionPopup popup;
+        popup.setVisible(true);
+        popup.setItems({"* Alpha", "  Alps"}, "Al", {"Alpha", "Alps"});
+        QCOMPARE(popup.preview(), QString("pha"));
+        popup.moveHighlight(1);
+        QCOMPARE(popup.preview(), QString("ps"));
+        QTuiScreen screen(40, 4);
+        popup.render(screen, 0, 40);
+        QVERIFY(screen.at(4, 2).underline);
+        QVERIFY(!screen.at(6, 2).underline);
+        popup.setItems({"  (second) Same Name"}, "Same Name", {"second"});
+        QCOMPARE(popup.preview(), QString(" → second"));
+        QCOMPARE(popup.replacement(), QString("second"));
+        popup.setVisible(false);
+        QVERIFY(popup.preview().isEmpty());
+    }
+
+    void narrowFileChoicesKeepDistinctNames()
+    {
+        QTuiCompletionPopup popup;
+        const QString       base = QStringLiteral("long/").repeated(9);
+        popup.setItems({base + "first.cpp", base + "second.cpp"}, "cpp");
+        popup.setVisible(true);
+        QTuiScreen screen(40, 4);
+        popup.render(screen, 0, 40);
+        const auto frame = screen.toAnsi();
+        QVERIFY(frame.contains("first."));
+        QVERIFY(frame.contains("second."));
+        QCOMPARE(popup.replacement(), base + "first.cpp");
+        const auto wide = QTuiText::elideMiddle(base + QString::fromUcs4(U"资料🚀"), 16, 6);
+        QVERIFY(wide.endsWith(QString::fromUcs4(U"资料🚀")));
+        QCOMPARE(QTuiText::visualWidth(wide), 16);
+    }
+
     void shortCompletionPopupFollowsTheSelection()
     {
         QTuiCompletionPopup popup;

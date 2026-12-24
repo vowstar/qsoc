@@ -175,6 +175,25 @@ private slots:
         QVERIFY(!rowOf(screen, 2, 64).contains(QStringLiteral("Suggestion")));
     }
 
+    void completionStaysOutsideTheDraft()
+    {
+        QTuiInputLine line;
+        line.setText("/mo");
+        line.setCursorPos(3);
+        line.setTerminalWidth(40);
+        line.setCompletionPreview("del");
+        QTuiScreen screen(40, 2);
+        line.render(screen, 0, 40);
+        QCOMPARE(rowOf(screen, 0, 40).trimmed(), QString("> /model"));
+        QCOMPARE(line.getText(), QString("/mo"));
+        QCOMPARE(line.cursorColumn(), 5);
+        QVERIFY(!screen.at(4, 0).dim);
+        QVERIFY(screen.at(5, 0).dim);
+        line.setCursorPos(2);
+        line.render(screen, 1, 40);
+        QCOMPARE(rowOf(screen, 1, 40).trimmed(), QString("> /mo"));
+    }
+
     void narrowSuggestionKeepsTheLabel()
     {
         QTuiInputLine line;

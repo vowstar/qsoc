@@ -160,6 +160,24 @@ QString truncate(const QString &text, int maxWidth)
     return text.left(idx) + "...";
 }
 
+QString elideMiddle(const QString &text, int width, int tailWidth)
+{
+    if (width < 8 || visualWidth(text) <= width)
+        return truncate(text, width);
+    const auto chars = text.toStdU32String();
+    auto       start = chars.size();
+    int        used  = 0;
+    while (start > 0) {
+        const int cells = isWideChar(chars[start - 1]) ? 2 : 1;
+        if (used + cells > tailWidth)
+            break;
+        used += cells;
+        --start;
+    }
+    return truncate(text, width - used)
+           + QString::fromUcs4(chars.data() + start, chars.size() - start);
+}
+
 QString formatNumber(qint64 value)
 {
     if (value < 1000) {

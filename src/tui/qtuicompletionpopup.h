@@ -10,13 +10,7 @@
 #include <QString>
 #include <QStringList>
 
-/**
- * @brief Inline completion popup widget rendered just above the status bar.
- * @details Used for '@file' suggestion during live-as-you-type completion.
- *          Unlike QTuiMenu, this is a render-only widget controlled by the
- *          REPL — no blocking exec loop. The REPL updates items/highlight
- *          and the compositor picks it up on the next render tick.
- */
+/* The highlighted row supplies both the preview and the value accepted by Tab. */
 class QTuiCompletionPopup : public QTuiWidget
 {
 public:
@@ -29,8 +23,10 @@ public:
     void setVisible(bool visible);
     bool isVisible() const { return visible; }
 
-    void               setItems(const QStringList &items);
-    const QStringList &getItems() const { return items; }
+    void setItems(
+        const QStringList &items, const QString &typed = {}, const QStringList &values = {});
+    QString replacement() const;
+    QString preview() const;
 
     /* Optional dim suffix shown after each item (e.g. argument hints).
      * Length must match items; selection still returns the item text. */
@@ -38,6 +34,7 @@ public:
 
     void setHighlight(int index);
     void setSubmitOnEnter(bool enabled) { submitOnEnter = enabled; }
+    bool submitsOnEnter() const { return submitOnEnter; }
     int  indexAt(int column, int row) const;
     int  getHighlight() const { return highlight; }
 
@@ -52,6 +49,8 @@ private:
     bool        visible      = false;
     bool        colorEnabled = true;
     QStringList items;
+    QStringList values;
+    QString     typed;
     QStringList hints;
     bool        submitOnEnter = false;
     QRect       itemBounds;

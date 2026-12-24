@@ -7,6 +7,21 @@
 static constexpr QTuiBgColor MENU_BG_NORMAL    = 237;
 static constexpr QTuiBgColor MENU_BG_HIGHLIGHT = 239;
 
+QString QTuiCompletionPopup::replacement() const
+{
+    return (values.isEmpty() ? items : values).value(highlight);
+}
+
+QString QTuiCompletionPopup::preview() const
+{
+    if (!lineCount() || typed.isEmpty() || typed == "/")
+        return {};
+    const QString value = replacement().trimmed();
+    if (value.startsWith(typed))
+        return value.mid(typed.size());
+    return QStringLiteral(" → ") + value;
+}
+
 int QTuiCompletionPopup::lineCount() const
 {
     if (!visible || items.isEmpty()) {
@@ -59,8 +74,18 @@ void QTuiCompletionPopup::render(QTuiScreen &screen, int startY, int width)
         const bool    colored  = selected && colorEnabled;
         const auto    bg       = colored ? MENU_BG_HIGHLIGHT : MENU_BG_NORMAL;
         const auto    fg       = colored ? QTuiFgColor::Yellow : QTuiFgColor::Default;
-        const QString line = (selected ? QStringLiteral("> ") : QStringLiteral("  ")) + items[i];
+        const int     room     = boxWidth - 2;
+        const int     tail     = values.isEmpty() ? room * 2 / 3 : room / 3;
+        const QString choice   = QTuiText::elideMiddle(items[i], room, tail);
+        const QString line     = (selected ? QStringLiteral("> ") : QStringLiteral("  ")) + choice;
         screen.putString(0, y, padded(line), selected, false, false, fg, bg);
+        const auto match = choice.indexOf(typed, 0, Qt::CaseInsensitive);
+        if (match >= 0 && !typed.isEmpty()) {
+            const int first = 2 + QTuiText::visualWidth(choice.left(match));
+            const int end   = qMin(boxWidth, first + QTuiText::visualWidth(typed));
+            for (int col = first; col < end; ++col)
+                screen.at(col, y).underline = true;
+        }
         const QString hint = hints.value(i);
         const int     x    = boxWidth - QTuiText::visualWidth(hint) - 1;
         if (!hint.isEmpty() && x > QTuiText::visualWidth(line))
@@ -97,9 +122,12 @@ void QTuiCompletionPopup::setVisible(bool visible)
     }
 }
 
-void QTuiCompletionPopup::setItems(const QStringList &items)
+void QTuiCompletionPopup::setItems(
+    const QStringList &items, const QString &typed, const QStringList &values)
 {
     this->items   = items;
+    this->typed   = typed;
+    this->values  = values;
     itemBounds    = {};
     submitOnEnter = false;
     /* Hints are item-aligned; reset whenever the item list changes so a

@@ -62,15 +62,37 @@ private slots:
         QVERIFY(completion.complete("/model\n/exit").labels.isEmpty());
         QVERIFY(completion.complete("/effort high").labels.isEmpty());
         const auto efforts = completion.complete("/effort ");
+        QCOMPARE(efforts.prefix, QString("/effort "));
         QCOMPARE(efforts.highlight, 3);
         QCOMPARE(efforts.labels[3], QString("* high"));
         QVERIFY(efforts.submitOnEnter);
         const auto typo = completion.complete("/effort hgh");
-        QCOMPARE(typo.replacements, QStringList({"/effort high"}));
+        QCOMPARE(typo.replacements, QStringList({"high"}));
         QVERIFY(!typo.submitOnEnter);
         QCOMPARE(completion.complete("/effort hihg").replacements, typo.replacements);
         completion.levels = {"off", "low"};
         QVERIFY(completion.complete("/effort high").labels.isEmpty());
+    }
+
+    void weakMatchesNeedTab()
+    {
+        QSocCommandCompletion completion;
+        completion.commands = {"/quit", "/model", "/help"};
+        QVERIFY(completion.complete("/u").labels.isEmpty());
+        QCOMPARE(completion.complete("/u", true).labels, QStringList({"/quit"}));
+        QVERIFY(completion.complete("/tmp").labels.isEmpty());
+        QVERIFY(completion.complete("/halt").labels.isEmpty());
+        QCOMPARE(completion.complete("/mdoel").labels, QStringList({"/model"}));
+        QCOMPARE(completion.complete("/mo").labels, QStringList({"/model"}));
+        QVERIFY(completion.complete("/tmp/model", true).labels.isEmpty());
+
+        QVERIFY(!QSocCommandCompletion::suggestFile("al", "alpha.h"));
+        QVERIFY(!QSocCommandCompletion::suggestFile("all", "src/recall.cpp"));
+        QVERIFY(!QSocCommandCompletion::suggestFile("tom.", "src/custom.h"));
+        QVERIFY(!QSocCommandCompletion::suggestFile("team", "src/test_example.cpp"));
+        QVERIFY(QSocCommandCompletion::suggestFile("eng", "src/engine.cpp"));
+        QVERIFY(QSocCommandCompletion::suggestFile("src/eng", "lib/src/engine.cpp"));
+        QVERIFY(QSocCommandCompletion::suggestFile("engien.cpp", "src/engine.cpp"));
     }
 
     void modelCompletionHidesUniqueKeys()
@@ -79,17 +101,17 @@ private slots:
         completion.model        = "two";
         completion.models.names = {{"one", "Engine (Official)"}, {"two", "Engine (Local)"}};
         const auto all          = completion.complete("/model ");
+        QCOMPARE(all.prefix, QString("/model "));
         QCOMPARE(all.labels, QStringList({"  Engine (Official)", "* Engine (Local)"}));
         QCOMPARE(all.highlight, 1);
         QVERIFY(all.submitOnEnter);
         QCOMPARE(completion.complete("/model on").labels, all.labels.mid(0, 1));
-        QCOMPARE(
-            completion.complete("/model loc").replacements, QStringList({"/model Engine (Local)"}));
+        QCOMPARE(completion.complete("/model loc").replacements, QStringList({"Engine (Local)"}));
         QVERIFY(completion.complete("/model Engine (Local)").labels.isEmpty());
         QVERIFY(completion.complete("/model one").labels.isEmpty());
         const auto typo = completion.complete("/model offical");
         QVERIFY(!typo.submitOnEnter);
-        QCOMPARE(typo.replacements, QStringList({"/model Engine (Official)"}));
+        QCOMPARE(typo.replacements, QStringList({"Engine (Official)"}));
         QCOMPARE(completion.complete("/model official").labels, typo.labels);
         QVERIFY(completion.complete("/model officalxyz").labels.isEmpty());
 
@@ -97,7 +119,7 @@ private slots:
         const auto ambiguous = completion.complete("/model Engine (Local)");
         QCOMPARE(
             ambiguous.labels, QStringList({"  (three) Engine (Local)", "* (two) Engine (Local)"}));
-        QCOMPARE(ambiguous.replacements, QStringList({"/model three", "/model two"}));
+        QCOMPARE(ambiguous.replacements, QStringList({"three", "two"}));
         QVERIFY(!ambiguous.submitOnEnter);
         completion.models.names.insert("Engine (Official)", "Studio");
         QCOMPARE(completion.models.resolve("Engine (Official)"), QStringList({"Engine (Official)"}));

@@ -27,6 +27,7 @@ namespace QTuiText {
 bool    isWideChar(uint code);
 int     visualWidth(const QString &text);
 QString truncate(const QString &text, int maxWidth);
+QString elideMiddle(const QString &text, int width, int tailWidth);
 QString formatNumber(qint64 value);
 QString formatDuration(qint64 seconds);
 

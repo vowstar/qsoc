@@ -47,14 +47,8 @@ public:
     void    setPlaceholder(const QString &hint) { placeholder = hint; }
     QString getPlaceholder() const { return placeholder; }
 
-    /**
-     * @brief Set the dim trailing hint shown after the buffer text.
-     * @details Used for inline slash-command argument hints like
-     *          "/effort " → "<dim>off|low|medium|high</dim>". Rendered only
-     *          when the buffer is non-empty, occupies a single visual row,
-     *          and not in search mode. Empty hint disables the feature.
-     */
-    void setTrailingHint(const QString &hint) { trailingHint = hint; }
+    /* Only paint completion text. Keep editing, cursor and wrapping on the draft. */
+    void setCompletionPreview(const QString &value) { completionPreview = value; }
 
     /**
      * @brief Set the dim ghost text predicting the user's next input.
@@ -113,7 +107,7 @@ private:
     int     terminalWidth   = 80;
     int     maxVisibleLines = MAX_VISIBLE_LINES;
     QString placeholder;
-    QString trailingHint;
+    QString completionPreview;
     QString ghostText;
 
     bool    searchMode = false;

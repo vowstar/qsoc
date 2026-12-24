@@ -325,6 +325,10 @@ void QAgentInputMonitor::insertCompletion(int atPos, const QString &replacement,
     if (removeLen <= 0) {
         return;
     }
+    pushUndoSnapshot(false);
+    if (!trailing.isNull() && cursorPos < inputBuffer.size()
+        && inputBuffer.at(cursorPos) == trailing)
+        ++removeLen;
     inputBuffer.remove(atPos, removeLen);
     QString inserted = QLatin1Char('@') + replacement;
     if (!trailing.isNull()) {
@@ -1135,16 +1139,11 @@ void QAgentInputMonitor::processBytes(const char *data, int len)
             continue;
         }
 
-        /* Tab: when submit is blocked (completion popup open), Tab confirms.
-         * On an empty buffer it offers to materialize predicted ghost text
-         * (the REPL listens). Otherwise ignored: @file completion is
-         * triggered live by the REPL on inputChanged, not by Tab. */
         if (byte == '\t') {
-            if (submitBlocked) {
+            if (submitBlocked)
                 emit submitBlockedKey('T');
-            } else if (inputBuffer.isEmpty()) {
-                emit tabOnEmptyBuffer();
-            }
+            else
+                emit tabPressed();
             continue;
         }
 

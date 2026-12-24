@@ -883,6 +883,7 @@ void QTuiCompositor::renderSeparator()
 
 void QTuiCompositor::renderInput()
 {
+    inputWidget.setCompletionPreview(popupWidget.preview());
     inputWidget.render(screen, layout.inputRow, screen.width());
 }
 

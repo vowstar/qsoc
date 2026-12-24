@@ -216,21 +216,19 @@ void QTuiInputLine::render(QTuiScreen &screen, int startY, int width)
         screen.putString(0, startY + row, display.left(width));
     }
 
-    /* Trailing hint: only when the buffer occupies a single visual row. */
-    if (!trailingHint.isEmpty() && total == 1 && visCount == 1) {
-        const VisualRow &vrow      = rows[0];
-        QString          content   = text.mid(vrow.contentStart, vrow.contentLen);
-        int              column    = vrow.promptWidth + QTuiText::visualWidth(content) + 1;
-        int              available = width - column;
-        if (available > 0) {
-            screen.putString(
-                column,
-                startY,
-                trailingHint.left(available),
-                /*bold=*/false,
-                /*dim=*/true);
-        }
-    }
+    if (completionPreview.isEmpty() || cursorPos != text.size() || !visCount)
+        return;
+    const auto &last      = rows.back();
+    const int   column    = last.promptWidth
+                            + QTuiText::visualWidth(text.mid(last.contentStart, last.contentLen));
+    const int   available = width - column;
+    if (available > 3)
+        screen.putString(
+            column,
+            startY + visCount - 1,
+            QTuiText::elideMiddle(completionPreview, available, available / 2),
+            false,
+            true);
 }
 
 void QTuiInputLine::setText(const QString &newText)

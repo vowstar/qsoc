@@ -1513,9 +1513,10 @@ private slots:
         QCOMPARE(lastKey, static_cast<int>('T'));
     }
 
-    void testSubmitBlockedTabWhenNotBlockedIsIgnored()
+    void testTabWhileCompletionIsPending()
     {
         QAgentInputMonitor monitor;
+        QSignalSpy         tabs(&monitor, &QAgentInputMonitor::tabPressed);
         int                blockedCount = 0;
         connect(&monitor, &QAgentInputMonitor::submitBlockedKey, [&blockedCount](int) {
             blockedCount++;
@@ -1526,6 +1527,7 @@ private slots:
         const char tab = '\t';
         monitor.processBytes(&tab, 1);
         QCOMPARE(blockedCount, 0);
+        QCOMPARE(tabs.count(), 1);
         QCOMPARE(monitor.getCursorPos(), 5);
     }
 
@@ -1544,6 +1546,21 @@ private slots:
         monitor.insertCompletion(6, QStringLiteral("src/foo.cpp"), QLatin1Char(' '));
         QCOMPARE(lastText, QStringLiteral("hello @src/foo.cpp "));
         QCOMPARE(monitor.getCursorPos(), 19);
+    }
+
+    void testCompletionPreservesFollowingTextAndUndo()
+    {
+        QAgentInputMonitor monitor;
+        monitor.setInputBuffer("see @en next");
+        for (int i = 0; i < 5; ++i)
+            monitor.processBytes("\033[D", 3);
+        QCOMPARE(monitor.getCursorPos(), 7);
+        monitor.insertCompletion(4, "engine.cpp");
+        QCOMPARE(monitor.getInputBuffer(), QString("see @engine.cpp next"));
+        QCOMPARE(monitor.getCursorPos(), 16);
+        monitor.processBytes("\037", 1);
+        QCOMPARE(monitor.getInputBuffer(), QString("see @en next"));
+        QCOMPARE(monitor.getCursorPos(), 7);
     }
 
     void testInsertCompletionDirectoryTrailingSlash()
