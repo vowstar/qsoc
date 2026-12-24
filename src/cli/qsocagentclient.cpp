@@ -293,6 +293,7 @@ bool QSocCliWorker::runAgentClientLoop(
                 commandNames.append(value.toString());
             commandNames.append("/figures");
             commandNames.append("/details");
+            commandNames.append("/quit");
             if (client.hasCapability("resources") && !commandNames.contains("/resources"))
                 commandNames.append("/resources");
             commandNames.removeDuplicates();
