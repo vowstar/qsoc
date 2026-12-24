@@ -20,18 +20,6 @@ QString scalarOf(const YAML::Node &node)
     return node.IsScalar() ? QString::fromStdString(node.as<std::string>()).trimmed() : QString();
 }
 
-std::optional<LLMModelConfig> modelEntry(const YAML::Node &models, const QString &key)
-{
-    if (key.isEmpty() || !models.IsDefined() || !models.IsMap()) {
-        return std::nullopt;
-    }
-    const YAML::Node entry = models[key.toStdString()];
-    if (!entry.IsDefined() || !entry.IsMap()) {
-        return std::nullopt;
-    }
-    return QLLMService::parseModelEntry(key, entry);
-}
-
 bool atOrBelow(const QString &path, const QString &root)
 {
     return path == root || path.startsWith(root + QLatin1Char('/'));
@@ -49,7 +37,10 @@ bool reachable(
 
 /* Why one `hosts` entry cannot be granted; empty when it can. */
 QString hostProblem(
-    const QString &alias, const YAML::Node &node, const YAML::Node &models, QSocDispatchHost *out)
+    const QString                       &alias,
+    const YAML::Node                    &node,
+    const QMap<QString, LLMModelConfig> &models,
+    QSocDispatchHost                    *out)
 {
     if (!node.IsNull() && !node.IsMap()) {
         return QStringLiteral("is not a mapping");
@@ -74,7 +65,7 @@ QString hostProblem(
     }
     if (node.IsMap() && node["model"]) {
         out->model = scalarOf(node["model"]);
-        if (!modelEntry(models, out->model)) {
+        if (!models.contains(out->model)) {
             return QStringLiteral("model '%1' is not in llm.models").arg(out->model);
         }
     }
@@ -98,7 +89,7 @@ QSocDispatchPolicy QSocDispatchPolicy::load(
 
 QSocDispatchPolicy QSocDispatchPolicy::fromNodes(
     const YAML::Node          &dispatch,
-    const YAML::Node          &models,
+    const YAML::Node          &modelNodes,
     const QSocHostCatalog     *catalog,
     const QSocSshConfigParser *sshConfig)
 {
@@ -121,7 +112,8 @@ QSocDispatchPolicy QSocDispatchPolicy::fromNodes(
                                     .arg(key);
         }
     }
-    const YAML::Node hosts = dispatch["hosts"];
+    const auto       models = QLLMService::parseModels(modelNodes, policy.warnings_);
+    const YAML::Node hosts  = dispatch["hosts"];
     if (hosts.IsDefined()) {
         policy.hostsDeclared_ = true;
     }
@@ -145,7 +137,7 @@ QSocDispatchPolicy QSocDispatchPolicy::fromNodes(
             grant.capability = entry != nullptr ? entry->capability.trimmed() : QString();
             policy.hosts_.insert(alias, grant);
             if (!grant.model.isEmpty()) {
-                policy.boundModels_.insert(grant.model, *modelEntry(models, grant.model));
+                policy.boundModels_.insert(grant.model, models.value(grant.model));
             }
         }
     } else if (hosts.IsDefined() && !hosts.IsNull()) {
@@ -156,8 +148,8 @@ QSocDispatchPolicy QSocDispatchPolicy::fromNodes(
     if (granted.IsDefined() && granted.IsSequence()) {
         for (const auto &item : granted) {
             const QString key   = scalarOf(item);
-            const auto    entry = modelEntry(models, key);
-            if (entry) {
+            const auto    entry = models.constFind(key);
+            if (entry != models.cend()) {
                 policy.models_.append(*entry);
                 continue;
             }

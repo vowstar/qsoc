@@ -959,6 +959,51 @@ private slots:
         QVERIFY(runtime.messages().empty());
     }
 
+    void duplicateModelKeysAreNotSelectable_data()
+    {
+        QTest::addColumn<QByteArray>("selection");
+        QTest::newRow("configured") << QByteArray("  model: shared\n");
+        QTest::newRow("implicit") << QByteArray();
+    }
+
+    void duplicateModelKeysAreNotSelectable()
+    {
+        QFETCH(QByteArray, selection);
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        QFile file(fixture.filePath(QStringLiteral(".qsoc.yml")));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("llm:\n");
+        file.write(selection);
+        file.write(
+            "  models:\n"
+            "    shared: {url: https://first.invalid}\n"
+            "    shared: {url: https://second.invalid}\n"
+            "    shared: {url: https://third.invalid}\n"
+            "    alternate: {model: shared, url: https://other.invalid}\n");
+        file.close();
+
+        QSocAgentRuntimeOptions options;
+        options.projectDirectory = fixture.path();
+        QSocAgentRuntime runtime(options);
+        QVERIFY(runtime.currentModelId().isEmpty());
+        QCOMPARE(runtime.availableModels(), QStringList({"alternate"}));
+        QSignalSpy events(&runtime, &QSocAgentRuntime::eventRaised);
+        QVERIFY(runtime.executeCommand(QStringLiteral("/model shared")));
+        QVERIFY(runtime.currentModelId().isEmpty());
+        QString output;
+        for (const auto &arguments : events) {
+            const auto event = arguments.first().value<QSocAgentRuntimeEvent>();
+            if (event.kind == QSocAgentRuntimeEvent::Kind::Output)
+                output += event.text;
+        }
+        QCOMPARE(output.count("Duplicate llm.models key 'shared'"), 1);
+        QCOMPARE(output.count("Unknown model: shared"), 1);
+        QVERIFY(!output.contains(".invalid"));
+        QVERIFY(runtime.executeCommand(QStringLiteral("/model alternate")));
+        QCOMPARE(runtime.currentModelId(), QStringLiteral("alternate"));
+    }
+
     void modelMenusUseNamesAndDeclaredEfforts()
     {
         QTemporaryDir fixture(QDir::tempPath() + QStringLiteral("/test_qsoc_effort_XXXXXX"));
@@ -971,11 +1016,13 @@ private slots:
             "  models:\n"
             "    strict:\n"
             "      name: Model A\n"
+            "      model: shared\n"
             "      url: http://127.0.0.1:9/v1/messages\n"
             "      effort: max\n"
             "      effort_levels: [low, high, max]\n"
             "    other:\n"
             "      name: Model B\n"
+            "      model: shared\n"
             "      url: http://127.0.0.1:9/v1/messages\n"
             "      effort: off\n"
             "      effort_levels: [off, low]\n"
@@ -1013,14 +1060,17 @@ private slots:
         runtime.setMenuHandler([&](const QString &,
                                    const QStringList &items,
                                    const QStringList &descriptions,
-                                   const QList<bool> &) {
-            shown = items;
-            hints = descriptions;
+                                   const QList<bool> &selected) {
+            shown  = items;
+            hints  = descriptions;
+            marked = selected;
             return items.indexOf(QStringLiteral("Model B"));
         });
         QSignalSpy events(&runtime, &QSocAgentRuntime::eventRaised);
         QVERIFY(runtime.executeCommand(QStringLiteral("/model")));
         QVERIFY(shown.contains(QStringLiteral("Model A")));
+        QCOMPARE(marked.count(true), 1);
+        QCOMPARE(marked.indexOf(true), shown.indexOf(QStringLiteral("Model A")));
         QCOMPARE(hints.at(shown.indexOf(QStringLiteral("Model B"))), QStringLiteral("other"));
         QCOMPARE(runtime.currentModelId(), QStringLiteral("other"));
         QCOMPARE(runtime.currentModelName(), QStringLiteral("Model B"));

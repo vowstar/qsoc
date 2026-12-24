@@ -17,6 +17,7 @@
 #include <optional>
 #include <stop_token>
 #include <QByteArray>
+#include <QMap>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QObject>
@@ -179,6 +180,8 @@ public:
      * @return The entry, or nothing when it is unusable (a warning is printed)
      */
     static std::optional<LLMModelConfig> parseModelEntry(const QString &id, const YAML::Node &node);
+    static QMap<QString, LLMModelConfig> parseModels(const YAML::Node &models, QStringList &warnings);
+    const QStringList &modelWarnings() const { return modelWarnings_; }
 
     json requestDiagnostics() const;
     void setDiagnosticsEnabled(bool enabled);
@@ -466,6 +469,7 @@ private:
     QSocConfig                               *config = nullptr;
     std::optional<LLMModelConfig>             active;
     QMap<QString, LLMModelConfig>             modelConfigs;
+    QStringList                               modelWarnings_;
     QString                                   defaultModelId;
     QString                                   visionModelId;
     QString                                   currentModelId;

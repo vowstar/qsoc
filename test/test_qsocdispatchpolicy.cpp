@@ -91,6 +91,7 @@ private slots:
     void omittedFieldsInheritTheMainAgent();
     void anotherModelBringsItsOwnEffortAndWindow();
     void aForkCannotChangeModel();
+    void duplicateModelKeysAreNotGranted();
     void typosFailClosed();
     void localMeansThisMachineFromARemote();
     void aNamedWorkspaceStaysInsideTheGrant();
@@ -231,6 +232,19 @@ void Test::aForkCannotChangeModel()
     QVERIFY(!resolve(bound, fork, localMain(), &error));
     fork.host.clear();
     QVERIFY2(resolve(bound, fork, localMain(), &error), qPrintable(error));
+}
+
+void Test::duplicateModelKeysAreNotGranted()
+{
+    const auto dispatch = YAML::Load("hosts: {sim1: {model: shared}}\nmodels: [shared, other]\n");
+    const auto models   = YAML::Load(
+        "shared: {url: https://first.invalid}\n"
+        "shared: {url: https://second.invalid}\n"
+        "other: {model: shared, url: https://other.invalid}\n");
+    const auto grants = QSocDispatchPolicy::fromNodes(dispatch, models, &m_catalog, &m_ssh);
+    QCOMPARE(grants.modelChoices(), QStringList({"other"}));
+    QCOMPARE(grants.hostChoices(), QStringList({"local"}));
+    QVERIFY(grants.warnings().join('\n').contains("Duplicate llm.models key"));
 }
 
 /* Counterexample: a misspelt field left the host granted with no model, so its

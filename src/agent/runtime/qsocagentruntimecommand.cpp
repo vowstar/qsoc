@@ -291,6 +291,8 @@ bool QSocAgentRuntime::executeCommand(const QString &input, bool echoInput)
         return true;
     }
     if (cmd == QStringLiteral("/model")) {
+        for (const auto &warning : d->llmService->modelWarnings())
+            emitOutput(warning + QLatin1Char('\n'));
         QString selected = rest;
         if (selected.isEmpty() && d->menu) {
             const auto  models = availableModels();
@@ -306,9 +308,9 @@ bool QSocAgentRuntime::executeCommand(const QString &input, bool echoInput)
             if (index >= 0 && index < models.size())
                 selected = models[index];
         }
-        if (!selected.isEmpty() && !setCurrentModel(selected))
-            emitOutput(QStringLiteral("Unknown model: %1\n").arg(selected));
-        else if (selected.isEmpty())
+        if (!selected.isEmpty())
+            setCurrentModel(selected);
+        else
             emitOutput(QStringLiteral("Model: %1\nAvailable: %2\n")
                            .arg(currentModelId(), availableModels().join(", ")));
         return true;

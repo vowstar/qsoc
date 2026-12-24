@@ -124,10 +124,11 @@ Each model is an entry under `llm.models` and selects a wire protocol with its `
 `llm.model` names the entry in use, and `/model` switches between entries
 and writes the choice back.
 
-An entry has three names. The key is the handle you type in `/model`
-and see in the status bar. `name` is the label in pickers. `model` is
-the string sent to the server, and defaults to the key. One served model
-behind two URLs is two entries with the same `model`.
+Each entry needs a unique key for `/model <id>`. The menu shows `name`
+alongside the key. The server receives `model`, which defaults to the key.
+For two providers serving the same model, use different keys and set
+`model` to the same value in both entries. QSoC reports repeated keys
+and excludes those entries from the menu and sub-agent dispatch.
 
 === Configuration Options
 <llm-options>

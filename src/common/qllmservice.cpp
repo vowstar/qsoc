@@ -10,9 +10,11 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <utility>
 #include <QDateTime>
 #include <QDebug>
 #include <QEventLoop>
+#include <QHash>
 #include <QMetaMethod>
 #include <QNetworkRequest>
 #include <QRegularExpression>
@@ -1199,10 +1201,42 @@ std::optional<LLMModelConfig> QLLMService::parseModelEntry(const QString &id, co
     }
 }
 
+QMap<QString, LLMModelConfig> QLLMService::parseModels(
+    const YAML::Node &models, QStringList &warnings)
+{
+    QMap<QString, LLMModelConfig> entries;
+    if (!models.IsDefined() || !models.IsMap()) {
+        return entries;
+    }
+    QHash<QString, int> counts;
+    for (const auto &item : models) {
+        const auto id = QString::fromStdString(item.first.as<std::string>(""));
+        if (id.isEmpty()) {
+            continue;
+        }
+        const int count = ++counts[id];
+        if (count == 2) {
+            entries.remove(id);
+            warnings << QStringLiteral(
+                            "Duplicate llm.models key '%1'. Give each entry a unique key "
+                            "and set 'model' to the shared model name.")
+                            .arg(id);
+        }
+        if (count > 1) {
+            continue;
+        }
+        if (const auto entry = parseModelEntry(id, item.second)) {
+            entries.insert(id, *entry);
+        }
+    }
+    return entries;
+}
+
 void QLLMService::loadConfigSettings()
 {
     active.reset();
     modelConfigs.clear();
+    modelWarnings_.clear();
     defaultModelId.clear();
     currentModelId.clear();
 
@@ -1210,15 +1244,9 @@ void QLLMService::loadConfigSettings()
         return;
     }
 
-    /* Load model registry from llm.models (YAML 3-level nesting) */
-    const YAML::Node modelsNode = config->getYamlNode("llm.models");
-    if (modelsNode.IsDefined() && modelsNode.IsMap()) {
-        for (const auto &item : modelsNode) {
-            const auto key = QString::fromStdString(item.first.as<std::string>());
-            if (const auto entry = parseModelEntry(key, item.second)) {
-                modelConfigs[entry->id] = *entry;
-            }
-        }
+    modelConfigs = parseModels(config->getYamlNode("llm.models"), modelWarnings_);
+    for (const auto &warning : std::as_const(modelWarnings_)) {
+        QSocConsole::warn() << warning;
     }
 
     /* Select default model */
@@ -1228,7 +1256,7 @@ void QLLMService::loadConfigSettings()
     if (!defaultModelId.isEmpty() && modelConfigs.contains(defaultModelId)) {
         /* Use model registry */
         setCurrentModel(defaultModelId);
-    } else if (defaultModelId.isEmpty() && !modelConfigs.isEmpty()) {
+    } else if (defaultModelId.isEmpty() && modelWarnings_.isEmpty() && !modelConfigs.isEmpty()) {
         setCurrentModel(modelConfigs.firstKey());
     } else if (!defaultModelId.isEmpty()) {
         QSocConsole::warn() << "Configured llm.model is unavailable:" << defaultModelId
