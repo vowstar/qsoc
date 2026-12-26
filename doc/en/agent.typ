@@ -2109,16 +2109,11 @@ A todo detail can show an associated execution's estimate. It does not estimate 
 === Overlay
 <agent-tasks-overlay>
 
-A compact activity grid appears above the prompt while tasks are active.
-Its summary covers all tasks, including members outside the visible range.
-Running tasks share an ASCII spinner. Queued tasks, peers waiting for messages, and terminal tasks stay still.
-The summary separates running, waiting, queued, failed, stopped, and completed work.
+The preview above the prompt shows active tasks, one line per task. Running tasks come first and share a spinner. Stuck, waiting, queued, and idle tasks follow. The summary counts finished tasks and shows how many running tasks fit. Wide terminals use several columns.
 
-The overlay selects a grid for a large task set on a wide terminal.
-Press `v` to switch between the grid and table. Enter opens the selected
-task's output. Task positions remain stable as statuses change.
-Selection follows the task identity when rows reorder. If that task
-disappears, select another row before requesting a stop.
+Press `Ctrl+B` to see all tasks, including failed, stopped, and completed runs. The list opens with running tasks first. Status changes keep rows in place until you close the list. If the selected task disappears, select another row before you request a stop.
+
+Press `v` to switch between the grid and table. Enter opens the selected task's output.
 
 #figure(
   align(center)[#table(

@@ -68,17 +68,30 @@ QSocTask::Row makeRow(
     return row;
 }
 
-QString renderText(QTuiTaskOverlay &overlay, int width = 80)
+QString screenText(const QTuiScreen &screen)
 {
-    QTuiScreen screen(width, 30);
-    overlay.render(screen, 0, width);
     QString text;
-    for (int y = 0; y < overlay.lineCount(); ++y) {
-        for (int x = 0; x < width; ++x)
+    for (int y = 0; y < screen.height(); ++y) {
+        for (int x = 0; x < screen.width(); ++x)
             text += screen.at(x, y).text();
         text += QLatin1Char('\n');
     }
     return text;
+}
+
+QString renderText(QTuiTaskOverlay &overlay, int width = 80)
+{
+    overlay.setTerminalWidth(width);
+    QTuiScreen screen(width, overlay.lineCount());
+    overlay.render(screen, 0, width);
+    return screenText(screen);
+}
+
+QString previewText(QTuiTaskOverlay &overlay, int width = 67, int available = 25)
+{
+    QTuiScreen screen(width, overlay.previewHeight(width, available));
+    overlay.renderPreview(screen, 0, width, screen.height());
+    return screenText(screen);
 }
 
 } /* namespace */
@@ -513,6 +526,123 @@ private slots:
         QVERIFY(overlay.lineCount() > 0);
     }
 
+    void previewReclaimsFinishedRows()
+    {
+        using QSocTask::Status;
+        QSocTaskRegistry registry;
+        FakeTaskSource   source;
+        source.tag = "bg";
+        for (int i = 0; i < 22; ++i)
+            source.rows.append(
+                makeRow(QString::number(i), i < 3 ? Status::Failed : Status::Completed));
+        registry.registerSource(&source);
+        QTuiTaskOverlay overlay;
+        overlay.setRegistry(&registry);
+        QCOMPARE(overlay.previewHeight(67, 25), 0);
+
+        const auto firstJob = source.rows.size();
+        for (int i = 0; i < 5; ++i)
+            source.rows.append(makeRow(QStringLiteral("run%1").arg(i)));
+        source.notifyChanged();
+        QCOMPARE(overlay.previewHeight(67, 25), 6);
+        const QString text = previewText(overlay);
+        QVERIFY(text.contains("5 running"));
+        QVERIFY(text.contains("! 3 failed"));
+        QVERIFY(text.contains("19 done"));
+        QCOMPARE(text.count("Ctrl+B"), 1);
+        QCOMPARE(text.count("label-run"), 5);
+        QVERIFY(!text.contains("bg/0"));
+
+        for (int i = 5; i < 15; ++i)
+            source.rows.append(makeRow(QStringLiteral("run%1").arg(i)));
+        source.notifyChanged();
+        QCOMPARE(overlay.previewHeight(67, 25), 8);
+        const QString crowded = previewText(overlay);
+        QVERIFY(crowded.contains("15 running (7 shown)"));
+        QCOMPARE(crowded.count("label-run"), 7);
+        QVERIFY(!crowded.contains("label-run7"));
+        QCOMPARE(previewText(overlay, 120).count("label-run"), 15);
+
+        const QString narrow = previewText(overlay, 38);
+        QVERIFY(narrow.contains("15 running (7 shown)"));
+        QVERIFY(narrow.contains("!3"));
+        QVERIFY(narrow.contains("Ctrl+B"));
+
+        source.rows[firstJob].status = Status::Completed;
+        source.notifyChanged();
+        const QString next = previewText(overlay);
+        QVERIFY(!next.contains("label-run0"));
+        QVERIFY(next.contains("label-run7"));
+        QVERIFY(next.indexOf("label-run1") < next.indexOf("label-run7"));
+    }
+
+    void previewSeparatesWaitingAndKeepsCommandEnds()
+    {
+        using QSocTask::Status;
+        QSocTaskRegistry registry;
+        FakeTaskSource   source;
+        source.tag          = "bg";
+        auto plan           = makeRow("plan");
+        plan.kind           = QSocTask::Kind::Todo;
+        auto peer           = makeRow("peer");
+        peer.waitingForPeer = true;
+        auto job            = makeRow("job");
+        job.kind            = QSocTask::Kind::BackgroundBash;
+        job.label           = QStringLiteral("build ") + QString(60, QChar(u'界')) + " target";
+        source.rows
+            = {plan, peer, makeRow("slow", Status::Stuck), makeRow("queue", Status::Pending), job};
+        registry.registerSource(&source);
+        QTuiTaskOverlay overlay;
+        overlay.setRegistry(&registry);
+        const auto lines = previewText(overlay).split('\n');
+        QCOMPARE(lines.size(), 6);
+        QVERIFY(lines[0].contains("1 running"));
+        QVERIFY(lines[0].contains("1 waiting"));
+        QVERIFY(lines[0].contains("1 stuck"));
+        QVERIFY(lines[1].contains("bg/job"));
+        QVERIFY(lines[1].contains("build"));
+        QVERIFY(lines[1].contains("target"));
+        QVERIFY(lines[2].contains("stuck"));
+        QVERIFY(lines[3].contains("waiting"));
+        QVERIFY(lines[4].contains("queued"));
+
+        overlay.open();
+        QVERIFY(renderText(overlay, 67).section('\n', 2, 2).contains("target"));
+        overlay.handleKey(Qt::Key_V, false);
+        QVERIFY(renderText(overlay, 120).section('\n', 2, 2).contains("target"));
+    }
+
+    void openListKeepsOrderUntilClosed()
+    {
+        using QSocTask::Status;
+        QSocTaskRegistry registry;
+        FakeTaskSource   source;
+        source.tag  = "bg";
+        source.rows = {makeRow("first"), makeRow("second"), makeRow("past", Status::Completed)};
+        registry.registerSource(&source);
+        QTuiTaskOverlay overlay;
+        overlay.setRegistry(&registry);
+        overlay.open();
+        source.rows[0].status = Status::Completed;
+        source.rows.append(makeRow("third", Status::Running, 100));
+        source.notifyChanged();
+        const QString list = renderText(overlay);
+        QVERIFY(list.section('\n', 2, 2).contains("> [+] bg/first"));
+        QVERIFY(list.section('\n', 3, 3).contains("bg/second"));
+        QVERIFY(list.section('\n', 5, 5).contains("bg/third"));
+        overlay.close();
+        const QString preview = previewText(overlay);
+        QVERIFY(!preview.contains("bg/first"));
+        QVERIFY(preview.contains("bg/third"));
+        overlay.open();
+        const QString reopened = renderText(overlay);
+        QVERIFY(reopened.section('\n', 2, 2).contains("bg/second"));
+        QVERIFY(reopened.section('\n', 3, 3).contains("bg/third"));
+        QVERIFY(reopened.section('\n', 4, 4).contains("bg/first"));
+        overlay.handleKey(Qt::Key_X, false);
+        QCOMPARE(source.lastKilledId, QString("second"));
+    }
+
     void matrixAnimationStopsForTerminalTasks()
     {
         QSocTaskRegistry registry;
@@ -538,7 +668,9 @@ private slots:
         overlay.tick();
         next.clear();
         overlay.renderPreview(next, 0, 80, 4);
-        QCOMPARE(next.at(1, 1).character, QChar('!'));
+        QCOMPARE(next.at(1, 1).character, QChar('.'));
+        QVERIFY(screenText(next).contains("1 failed"));
+        QVERIFY(!screenText(next).contains("label-run"));
         overlay.setAnimationEnabled(false);
         source.rows[0].status = QSocTask::Status::Running;
         source.notifyChanged();

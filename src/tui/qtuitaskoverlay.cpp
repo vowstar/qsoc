@@ -22,26 +22,35 @@ namespace {
 constexpr int kMinHeight       = 6;
 constexpr int kDetailTailBytes = 64 * 1024;
 constexpr int kFooterFlashMs   = 600;
+constexpr int kTaskWidth       = 36;
 
-QString statusLabel(QSocTask::Status status)
+bool isWaiting(const QSocTask::Row &row)
 {
-    switch (status) {
-    case QSocTask::Status::Running:
-        return QStringLiteral("running");
-    case QSocTask::Status::Pending:
-        return QStringLiteral("pending");
-    case QSocTask::Status::Idle:
-        return QStringLiteral("idle");
-    case QSocTask::Status::Stuck:
-        return QStringLiteral("stuck");
-    case QSocTask::Status::Completed:
-        return QStringLiteral("done");
-    case QSocTask::Status::Failed:
-        return QStringLiteral("failed");
-    case QSocTask::Status::Aborted:
-        return QStringLiteral("aborted");
+    return row.status == QSocTask::Status::Running && row.waitingForPeer;
+}
+
+int activityRank(const QSocTask::Row &row)
+{
+    using QSocTask::Status;
+    if (row.kind == QSocTask::Kind::Todo)
+        return 6;
+    switch (row.status) {
+    case Status::Running:
+        return isWaiting(row) ? 2 : 0;
+    case Status::Stuck:
+        return 1;
+    case Status::Pending:
+        return 3;
+    case Status::Idle:
+        return 4;
+    case Status::Failed:
+        return 5;
+    case Status::Aborted:
+        return 7;
+    case Status::Completed:
+        return 8;
     }
-    return QStringLiteral("?");
+    return 9;
 }
 
 QString plainText(const QString &text, bool multiline = false)
@@ -68,10 +77,27 @@ QString fitToWidth(const QString &text, int width)
     return plain + QString(qMax(0, width - QTuiText::visualWidth(plain)), QLatin1Char(' '));
 }
 
+QString taskLine(QString prefix, const QSocTaskRegistry::TaggedRow &entry, int width, bool estimates)
+{
+    const int room = width - QTuiText::visualWidth(prefix);
+    if (room <= 0)
+        return fitToWidth(prefix, width);
+    const bool  showEstimate = estimates && !entry.estimate.summary.isEmpty() && room >= 20;
+    const int   titleWidth   = showEstimate ? room / 2 : room;
+    const auto &title        = entry.row.label.isEmpty() ? entry.row.objective : entry.row.label;
+    prefix += QTuiText::elideMiddle(plainText(title), titleWidth, titleWidth / 2);
+    if (showEstimate)
+        prefix += QStringLiteral(" | est: ") + entry.estimate.summary;
+    return fitToWidth(prefix, width);
+}
+
 QString statusLabel(const QSocTask::Row &row)
 {
-    return row.status == QSocTask::Status::Running && row.waitingForPeer ? QStringLiteral("waiting")
-                                                                         : statusLabel(row.status);
+    if (isWaiting(row))
+        return QStringLiteral("waiting");
+    if (row.status == QSocTask::Status::Completed)
+        return QStringLiteral("done");
+    return QSocTask::statusWord(row.status);
 }
 
 QString dependencyGraph(
@@ -218,6 +244,7 @@ void QTuiTaskOverlay::close()
     if (mode_ == Mode::Hidden)
         return;
     mode_ = Mode::Hidden;
+    sortByActivity();
     detailSourceTag_.clear();
     detailId_.clear();
     detailContent_.clear();
@@ -239,7 +266,7 @@ void QTuiTaskOverlay::refreshRows()
 {
     if (registry_ == nullptr) {
         cachedRows_.clear();
-        summary_.clear();
+        updateCounts();
         return;
     }
     QString tag;
@@ -268,15 +295,25 @@ void QTuiTaskOverlay::refreshRows()
             ordered.append(row);
     }
     selected_   = cachedRows_.isEmpty() ? 0 : -1;
-    cachedRows_ = ordered;
-    summary_.clear();
-    summary_ = summary();
+    cachedRows_ = std::move(ordered);
+    updateCounts();
+    if (mode_ == Mode::Hidden) {
+        sortByActivity();
+        return;
+    }
     for (int i = 0; i < cachedRows_.size(); ++i) {
         if (cachedRows_.at(i).sourceTag == tag && cachedRows_.at(i).row.id == id) {
             selected_ = i;
             break;
         }
     }
+}
+
+void QTuiTaskOverlay::sortByActivity()
+{
+    std::stable_sort(cachedRows_.begin(), cachedRows_.end(), [](const auto &a, const auto &b) {
+        return activityRank(a.row) < activityRank(b.row);
+    });
 }
 
 void QTuiTaskOverlay::clampSelection()
@@ -767,7 +804,7 @@ int QTuiTaskOverlay::columns(int width) const
 {
     if (layout_ == Layout::Table)
         return 1;
-    const int cols = qMax(1, (width - 2) / 36);
+    const int cols = qMax(1, (width - 2) / kTaskWidth);
     if (layout_ == Layout::Automatic && cachedRows_.size() <= qMax(1, maxHeight_ - 4))
         return 1;
     return cols;
@@ -776,9 +813,7 @@ int QTuiTaskOverlay::columns(int width) const
 QString QTuiTaskOverlay::marker(const QSocTask::Row &row) const
 {
     const auto status = row.status;
-    if (status == QSocTask::Status::Running && row.waitingForPeer)
-        return QStringLiteral(".");
-    if (status == QSocTask::Status::Running)
+    if (status == QSocTask::Status::Running && !row.waitingForPeer)
         return animationEnabled_ ? QString(QLatin1Char("-\\|/"[frame_])) : QStringLiteral("*");
     if (status == QSocTask::Status::Failed || status == QSocTask::Status::Stuck)
         return QStringLiteral("!");
@@ -789,140 +824,148 @@ QString QTuiTaskOverlay::marker(const QSocTask::Row &row) const
     return QStringLiteral(".");
 }
 
-QString QTuiTaskOverlay::summary(bool includeTodos) const
+void QTuiTaskOverlay::updateCounts()
 {
-    if (includeTodos && !summary_.isEmpty())
-        return summary_;
-    QMap<QString, int> counts;
-    int                planTotal = 0, planDone = 0;
-    for (const auto &entry : cachedRows_) {
-        if (entry.row.kind == QSocTask::Kind::Todo) {
-            if (includeTodos && entry.row.id != "error") {
-                ++planTotal;
-                planDone += entry.row.status == QSocTask::Status::Completed;
-            }
-        } else
-            ++counts[statusLabel(entry.row)];
+    counts_.clear();
+    waitingCount_ = 0;
+    activeCount_  = 0;
+    int planTotal = 0, planDone = 0;
+    for (const auto &entry : std::as_const(cachedRows_)) {
+        const auto &row = entry.row;
+        if (row.kind != QSocTask::Kind::Todo) {
+            ++counts_[row.status];
+            if (isWaiting(row))
+                ++waitingCount_;
+            if (!QSocTask::isTerminal(row.status))
+                ++activeCount_;
+        } else if (row.id != "error") {
+            ++planTotal;
+            if (row.status == QSocTask::Status::Completed)
+                ++planDone;
+        }
     }
-    QStringList parts;
-    for (const auto &state :
-         {QStringLiteral("failed"),
-          QStringLiteral("stuck"),
-          QStringLiteral("aborted"),
-          QStringLiteral("running"),
-          QStringLiteral("waiting"),
-          QStringLiteral("pending"),
-          QStringLiteral("idle"),
-          QStringLiteral("done")}) {
-        const int count = counts.value(state);
-        if (count == 0 && state != QStringLiteral("running") && state != QStringLiteral("done"))
-            continue;
-        const QString label = state == QStringLiteral("pending")   ? QStringLiteral("queued")
-                              : state == QStringLiteral("aborted") ? QStringLiteral("stopped")
-                                                                   : state;
-        parts << QStringLiteral("%1 %2").arg(count).arg(label);
+    planSummary_ = planTotal ? QStringLiteral("Plan %1/%2 done").arg(planDone).arg(planTotal)
+                             : QString();
+}
+
+void QTuiTaskOverlay::renderSummary(QTuiScreen &screen, int x, int y, int width, int capacity) const
+{
+    const bool preview = capacity > 0;
+    QString    heading;
+    if (!preview && !planSummary_.isEmpty()) {
+        if (counts_.isEmpty()) {
+            screen.putString(x, y, fitToWidth(planSummary_, width), true);
+            return;
+        }
+        heading = planSummary_ + QStringLiteral(" | Executions: ");
     }
-    const QString executions = parts.join(QStringLiteral(" | "));
-    if (!planTotal)
-        return executions;
-    const QString plan = QStringLiteral("Plan %1/%2 done").arg(planDone).arg(planTotal);
-    return counts.isEmpty() ? plan : plan + QStringLiteral(" | Executions: ") + executions;
+    using QSocTask::Status;
+    const int runningCount = counts_.value(Status::Running) - waitingCount_;
+    heading += QStringLiteral("%1 running").arg(runningCount);
+    if (preview && runningCount > capacity)
+        heading += QStringLiteral(" (%1 shown)").arg(capacity);
+    screen.putString(x, y, heading.left(width), true);
+    int        used   = static_cast<int>(heading.size());
+    const auto append = [&](const QString &part, QTuiFgColor color) {
+        if (used + part.size() > width)
+            return false;
+        screen.putString(x + used, y, part, true, false, false, color);
+        used += static_cast<int>(part.size());
+        return true;
+    };
+    const int failed = counts_.value(Status::Failed);
+    if (failed && !append(QStringLiteral(" | ! %1 failed").arg(failed), QTuiFgColor::Red))
+        append(QStringLiteral(" !%1").arg(failed), QTuiFgColor::Red);
+    const auto countLabel =
+        [&](int count, const QString &label, QTuiFgColor color = QTuiFgColor::Default) {
+            if (count)
+                append(QStringLiteral(" | %1 %2").arg(count).arg(label), color);
+        };
+    countLabel(counts_.value(Status::Stuck), QStringLiteral("stuck"), QTuiFgColor::Yellow);
+    countLabel(waitingCount_, QStringLiteral("waiting"));
+    countLabel(counts_.value(Status::Pending), QStringLiteral("queued"));
+    countLabel(counts_.value(Status::Idle), QStringLiteral("idle"));
+    countLabel(counts_.value(Status::Aborted), QStringLiteral("stopped"));
+    countLabel(counts_.value(Status::Completed), QStringLiteral("done"));
 }
 
 int QTuiTaskOverlay::previewHeight(int width, int availableHeight) const
 {
     if (mode_ != Mode::Hidden || availableHeight < 3)
         return 0;
-    int active = 0, count = 0;
-    for (const auto &entry : cachedRows_) {
-        if (entry.row.kind == QSocTask::Kind::Todo)
-            continue;
-        ++count;
-        if (!QSocTask::isTerminal(entry.row.status))
-            ++active;
-    }
-    if (active <= 1)
-        return active;
+    if (activeCount_ <= 1)
+        return activeCount_;
     if (availableHeight < 8)
         return 0;
-    const int cols = qMax(1, width / 36);
-    const int rows = (count + cols - 1) / cols;
-    return qMin(qMax(4, availableHeight / 3), qMin(10, 2 + 2 * rows));
+    const int cols = qMax(1, width / kTaskWidth);
+    const int rows = (activeCount_ + cols - 1) / cols;
+    return qMin(qBound(4, availableHeight / 3, 10), 1 + rows);
 }
 
 void QTuiTaskOverlay::renderPreview(QTuiScreen &screen, int startY, int width, int height)
 {
-    if (height == 1) {
-        const QSocTaskRegistry::TaggedRow *active = nullptr;
-        int                                failed = 0;
-        for (const auto &entry : cachedRows_) {
-            if (entry.row.kind == QSocTask::Kind::Todo)
-                continue;
-            if (!QSocTask::isTerminal(entry.row.status))
-                active = &entry;
-            if (entry.row.status == QSocTask::Status::Failed)
-                ++failed;
-        }
-        if (!active)
-            return;
-        const auto &row  = active->row;
-        QString     line = QStringLiteral("[%1] %2").arg(marker(row), statusLabel(row));
-        if (row.startedAtMs > 0)
-            line += " "
-                    + QTuiText::formatDuration(
-                        qMax(qint64(0), QDateTime::currentMSecsSinceEpoch() - row.startedAtMs)
-                        / 1000);
-        line += QStringLiteral(" | %1/%2 %3").arg(active->sourceTag, row.id, row.label);
-        if (estimatesVisible_ && !active->estimate.summary.isEmpty())
-            line += QStringLiteral(" | est: ") + active->estimate.summary;
-        if (failed)
-            line.prepend(QStringLiteral("%1 failed | ").arg(failed));
-        const QString hint  = width >= 38 ? QStringLiteral(" | Ctrl+B") : QString();
-        const auto    color = failed                                  ? QTuiFgColor::Red
-                              : row.status == QSocTask::Status::Stuck ? QTuiFgColor::Yellow
-                                                                      : QTuiFgColor::Default;
-        screen.putString(
-            0, startY, fitToWidth(line, width - hint.size()) + hint, false, false, false, color);
+    if (mode_ != Mode::Hidden || height <= 0 || activeCount_ == 0)
         return;
+
+    const bool    single       = height == 1;
+    const int     cols         = single ? 1 : qMax(1, width / kTaskWidth);
+    const int     capacity     = single ? 1 : (height - 1) * cols;
+    const int     failed       = counts_.value(QSocTask::Status::Failed);
+    const QString hint         = width >= 38 ? QStringLiteral(" | Ctrl+B") : QString();
+    const int     headingWidth = width - static_cast<int>(hint.size());
+    if (!hint.isEmpty())
+        screen.putString(headingWidth, startY, hint, false, true);
+    if (!single) {
+        renderSummary(screen, 0, startY, headingWidth, capacity);
+        ++startY;
     }
-    if (height < 4)
-        return;
-    screen.putString(
-        0,
-        startY,
-        fitToWidth(QStringLiteral("Tasks: ") + summary(false) + QStringLiteral(" | Ctrl+B"), width),
-        true);
-    renderCells(screen, startY + 1, width, height - 2, true);
-    const int count = std::count_if(cachedRows_.cbegin(), cachedRows_.cend(), [](const auto &entry) {
-        return entry.row.kind != QSocTask::Kind::Todo;
-    });
-    const int     shown  = qMin(count, ((height - 2) / 2) * qMax(1, width / 36));
-    const QString footer = QStringLiteral("Showing %1/%2 | Ctrl+B details").arg(shown).arg(count);
-    screen.putString(0, startY + height - 1, fitToWidth(footer, width), false, true);
+
+    const int    cellWidth = width / cols;
+    const int    available = single ? headingWidth : cellWidth - (cols > 1 ? 1 : 0);
+    const qint64 now       = QDateTime::currentMSecsSinceEpoch();
+    for (int i = 0; i < qMin(activeCount_, capacity); ++i) {
+        const auto &entry = cachedRows_.at(i);
+        const auto &row   = entry.row;
+        const int   x     = (i % cols) * cellWidth;
+        const int   y     = startY + i / cols;
+        QString     line  = QStringLiteral("[%1] ").arg(marker(row));
+        if (single && failed)
+            line.prepend(QStringLiteral("%1 failed | ").arg(failed));
+        if (single || row.status != QSocTask::Status::Running || row.waitingForPeer)
+            line += (row.status == QSocTask::Status::Pending ? QStringLiteral("queued")
+                                                             : statusLabel(row))
+                    + ' ';
+        line += QStringLiteral("%1/%2 ").arg(entry.sourceTag, row.id);
+        if (row.startedAtMs > 0)
+            line += QTuiText::formatDuration(qMax(qint64(0), now - row.startedAtMs) / 1000) + ' ';
+        const auto color = single && failed                        ? QTuiFgColor::Red
+                           : row.status == QSocTask::Status::Stuck ? QTuiFgColor::Yellow
+                                                                   : QTuiFgColor::Default;
+        screen.putString(
+            x, y, taskLine(line, entry, available, estimatesVisible_), false, false, false, color);
+    }
 }
 
-void QTuiTaskOverlay::renderCells(QTuiScreen &screen, int startY, int width, int height, bool preview)
+void QTuiTaskOverlay::renderCells(QTuiScreen &screen, int startY, int width, int height)
 {
-    auto rows = cachedRows_;
-    if (preview)
-        rows.removeIf([](const auto &entry) { return entry.row.kind == QSocTask::Kind::Todo; });
-    const int    cols      = preview ? qMax(1, width / 36) : columns(width + 2);
+    const int    cols      = columns(width + 2);
     const int    cellWidth = qMax(1, width / cols);
     const int    capacity  = qMax(1, height / 2) * cols;
-    const int    first     = preview || selected_ < 0 ? 0 : (selected_ / capacity) * capacity;
+    const int    first     = selected_ < 0 ? 0 : (selected_ / capacity) * capacity;
     const qint64 now       = QDateTime::currentMSecsSinceEpoch();
-    for (int i = 0; i < capacity && first + i < rows.size(); ++i) {
-        const auto   &entry    = rows.at(first + i);
+    for (int i = 0; i < capacity && first + i < cachedRows_.size(); ++i) {
+        const auto   &entry    = cachedRows_.at(first + i);
         const auto   &row      = entry.row;
-        const int     x        = (i % cols) * cellWidth + (preview ? 0 : 1);
+        const int     x        = (i % cols) * cellWidth + 1;
         const int     y        = startY + (i / cols) * 2;
-        const bool    selected = !preview && first + i == selected_;
+        const bool    selected = first + i == selected_;
         const auto    color    = row.status == QSocTask::Status::Failed  ? QTuiFgColor::Red
                                  : row.status == QSocTask::Status::Stuck ? QTuiFgColor::Yellow
                                                                          : QTuiFgColor::Default;
         const QString heading
-            = QStringLiteral("[%1] %2/%3 %4").arg(marker(row), entry.sourceTag, row.id, row.label);
-        screen.putString(x, y, fitToWidth(heading, cellWidth - 1), selected, false, selected, color);
+            = QStringLiteral("[%1] %2/%3 ").arg(marker(row), entry.sourceTag, row.id);
+        screen.putString(
+            x, y, taskLine(heading, entry, cellWidth - 1, false), selected, false, selected, color);
         QString detail = row.kind == QSocTask::Kind::Todo ? row.summary : statusLabel(row);
         if (row.startedAtMs > 0)
             detail += QStringLiteral(" | %1").arg(
@@ -988,32 +1031,27 @@ void QTuiTaskOverlay::renderList(QTuiScreen &screen, int startY, int width)
         height,
         width,
         title + (historyVisible_ ? QStringLiteral(" | history") : QString()));
-    screen.putString(1, startY + 1, fitToWidth(summary(), innerW), true);
+    renderSummary(screen, 1, startY + 1, innerW);
     const int bodyHeight = qMax(0, height - 4);
     const int capacity   = pageCapacity();
     const int first      = selected_ < 0 ? 0 : (selected_ / capacity) * capacity;
     if (grid) {
-        renderCells(screen, startY + 2, innerW, bodyHeight, false);
+        renderCells(screen, startY + 2, innerW, bodyHeight);
     } else {
         for (int i = 0; i < bodyHeight && first + i < cachedRows_.size(); ++i) {
-            const auto &entry     = cachedRows_.at(first + i);
-            const auto &row       = entry.row;
-            const bool  selected  = first + i == selected_;
-            QString     taskLabel = row.label;
-            if (estimatesVisible_ && !entry.estimate.summary.isEmpty())
-                taskLabel = fitToWidth(taskLabel, qMax(8, innerW / 3)) + QStringLiteral(" | est: ")
-                            + entry.estimate.summary;
-            const QString line = QStringLiteral("%1 [%2] %3 %4 %5")
+            const auto &entry    = cachedRows_.at(first + i);
+            const auto &row      = entry.row;
+            const bool  selected = first + i == selected_;
+            const QString line = QStringLiteral("%1 [%2] %3 %4 ")
                                      .arg(
                                          selected ? QStringLiteral(">") : QStringLiteral(" "),
                                          marker(row),
                                          fitToWidth(entry.sourceTag + QLatin1Char('/') + row.id, 14),
-                                         fitToWidth(statusLabel(row), 8),
-                                         taskLabel);
+                                         fitToWidth(statusLabel(row), 8));
             screen.putString(
                 1,
                 startY + 2 + i,
-                fitToWidth(line, innerW),
+                taskLine(line, entry, innerW, estimatesVisible_),
                 selected,
                 false,
                 selected,

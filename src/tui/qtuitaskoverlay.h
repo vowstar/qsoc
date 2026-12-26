@@ -8,6 +8,7 @@
 #include "tui/qtuiscrollview.h"
 #include "tui/qtuiwidget.h"
 
+#include <QMap>
 #include <QObject>
 
 /**
@@ -116,14 +117,19 @@ private:
     int                                frame_            = 0;
     int                                terminalWidth_    = 80;
     enum class Layout { Automatic, Grid, Table };
-    Layout  layout_           = Layout::Automatic;
-    bool    animationEnabled_ = true;
-    bool    estimatesVisible_ = true;
-    bool    agentActions_     = false;
-    bool    rangesVisible_    = false;
-    QString summary_;
+    Layout                      layout_           = Layout::Automatic;
+    bool                        animationEnabled_ = true;
+    bool                        estimatesVisible_ = true;
+    bool                        agentActions_     = false;
+    bool                        rangesVisible_    = false;
+    QMap<QSocTask::Status, int> counts_;
+    int                         waitingCount_ = 0;
+    int                         activeCount_  = 0;
+    QString                     planSummary_;
 
     void    refreshRows();
+    void    sortByActivity();
+    void    updateCounts();
     int     pageCapacity() const;
     void    clampSelection();
     void    enterDetail();
@@ -135,9 +141,9 @@ private:
     void    reloadDetailContent();
     void    flashFooter(const QString &message);
     int     columns(int width) const;
-    QString summary(bool includeTodos = true) const;
+    void    renderSummary(QTuiScreen &screen, int x, int y, int width, int capacity = 0) const;
     QString marker(const QSocTask::Row &row) const;
-    void    renderCells(QTuiScreen &screen, int startY, int width, int height, bool preview);
+    void    renderCells(QTuiScreen &screen, int startY, int width, int height);
 
     void renderList(QTuiScreen &screen, int startY, int width);
     void renderDetail(QTuiScreen &screen, int startY, int width);
